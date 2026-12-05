@@ -11,6 +11,7 @@ check_only=false
 repair=false
 vnc=false
 make_home=false
+browser_enrollment=false
 apk=
 ssh_key=
 serial=
@@ -22,11 +23,12 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --help|-h)
-            printf '%s\n' 'Usage: deploy.sh [--check] [--serial SERIAL] [--frame-name NAME] [--management-url URL] [--apk FILE] [--repair-stock] [--vnc] [--make-home] [--ssh-key PRIVATE_KEY]' \
+            printf '%s\n' 'Usage: deploy.sh [--check] [--serial SERIAL] [--frame-name NAME] [--management-url URL] [--apk FILE] [--repair-stock] [--vnc] [--make-home] [--ssh-key PRIVATE_KEY] [--browser-enrollment]' \
                 '--check reads the attached frame without writing to it.' \
                 '--serial selects an attached USB frame.' \
                 '--frame-name sets the frame name; --management-url sets the NetBird server.' \
-                '--apk selects a signed Aqua Photos APK instead of build/aqua-photos.apk.' \
+                '--apk selects a signed Aqua Photos APK instead of building one if needed.' \
+                '--browser-enrollment skips the interactive setup-key prompt.' \
                 '--repair-stock also installs the matching signed CloudPhotoFrame update.' \
                 "--vnc enables screen sharing and remote clicks for this computer's NetBird peer." \
                 '--make-home starts Aqua Photos at boot and disables CloudPhotoFrame.' \
@@ -36,6 +38,7 @@ while [ "$#" -gt 0 ]; do
         --repair-stock) repair=true ;;
         --vnc) vnc=true ;;
         --make-home) make_home=true ;;
+        --browser-enrollment) browser_enrollment=true ;;
         --serial) [ "$#" -ge 2 ] || die '--serial needs a USB serial.'; serial=$2; shift ;;
         --frame-name) [ "$#" -ge 2 ] || die '--frame-name needs a name.'; frame_name=$2; shift ;;
         --management-url) [ "$#" -ge 2 ] || die '--management-url needs a URL.'; raw_url=$2; shift ;;
@@ -60,7 +63,15 @@ if [ -z "$serial" ]; then
 fi
 [[ "$serial" =~ ^[[:alnum:]_.-]+$ ]] || die 'Unexpected ADB serial number.'
 device() { adb -s "$serial" "$@"; }
-[[ "$(device get-devpath)" == usb:* ]] || die "ADB device $serial is not attached over USB."
+devpath=$(device get-devpath 2>/dev/null || true)
+if [ -z "$devpath" ] && ! $check_only; then
+    for ((attempt=0; attempt<10; attempt++)); do
+        sleep 1
+        devpath=$(device get-devpath 2>/dev/null || true)
+        [ -z "$devpath" ] || break
+    done
+fi
+[[ "$devpath" == usb:* ]] || die "ADB device $serial is not attached over USB."
 start_photos() {
     if $make_home; then
         device shell input keyevent KEYCODE_HOME
@@ -82,8 +93,11 @@ case "${model//_/ }" in
 esac
 [ "$(device shell getenforce)" = Permissive ] ||
     die 'The verified startup service requires the stock permissive engineering build.'
-device shell 'test -x /system/xbin/su && test -x /system/bin/logwrapper && test -c /dev/tun' ||
-    die 'This firmware lacks the expected su, logwrapper, or native TUN support.'
+device shell '
+    test -x /system/xbin/su || { echo "Android is missing /system/xbin/su." >&2; exit 1; }
+    test -x /system/bin/logwrapper || { echo "Android is missing /system/bin/logwrapper." >&2; exit 1; }
+    test -c /dev/tun || { echo "Android has no /dev/tun device for NetBird." >&2; exit 1; }
+' || die 'Could not verify the Android tools and TUN device.'
 printf 'Found %s (%s).\n' "$model" "$serial"
 if $check_only; then exit 0; fi
 
@@ -97,7 +111,7 @@ netbird_status() {
     "$netbird_bin" status --json | python3 "$base/netbird-status.py" "$@"
 }
 if [ -z "$raw_url" ]; then
-    read -r -p 'NetBird HTTPS management URL (for example https://netbird.example.org): ' raw_url </dev/tty
+    raw_url=$(netbird_status current-url _)
 fi
 management_url=$(python3 "$base/netbird-status.py" url "$raw_url")
 netbird_status network "$management_url"
@@ -124,9 +138,14 @@ fi
 
 if [ -z "$apk" ]; then
     apk=$project/build/aqua-photos.apk
-    if [ ! -f "$apk" ]; then "$project/build.sh"; fi
+    if [ ! -f "$apk" ]; then python3 "$base/prepare-apk.py"; fi
 fi
 [ -f "$apk" ] || die "Signed Aqua Photos APK not found: $apk"
+setup_key=
+if [ -n "${AQUA_NETBIRD_SETUP_KEY_FILE:-}" ]; then
+    setup_key=$(cat "$AQUA_NETBIRD_SETUP_KEY_FILE") || die 'Could not read the NetBird setup key file.'
+    [[ "$setup_key" =~ ^[[:alnum:]_-]{20,128}$ ]] || die 'Unexpected setup-key format.'
+fi
 if $repair; then
     device shell 'pm path com.idwell.cloudframe' | grep '^package:' >/dev/null ||
         die 'The factory CloudPhotoFrame package is missing.'
@@ -210,6 +229,8 @@ result=$(device install --no-streaming -r -g "$apk" 2>&1) || die "Aqua Photos in
 printf '%s\n' "$result" | grep -x Success >/dev/null || die "Aqua Photos install failed: $result"
 device shell 'pm path org.openaquaphotos.frame' | grep '^package:' >/dev/null ||
     die 'The APK does not match the public Aqua Photos package.'
+device shell -T /system/bin/sh -s <"$base/device/import-stock-photos.sh" ||
+    die 'Could not import the CloudPhotoFrame photos.'
 if $make_home; then
     device shell -T /system/bin/sh -s <"$base/device/make-home.sh"
 fi
@@ -227,19 +248,22 @@ device push "$tmp/netbird" "$payload/dnsloop" \
     "$payload/aqua-key-sshd" "$tmp/authorized-key" "$tmp/admin-ip" \
     "$base/device/aqua-netbird-start" "$base/device/aqua-netbird.rc" \
     "$base/device/aqua-key-ssh-start" "$base/device/aqua-key-ssh.rc" \
+    "$base/device/aqua-bootanimation.zip" \
     "$base/device/install-data.sh" "$base/device/install-system.sh" "$stage/"
 device shell "/system/bin/sh '$stage/install-data.sh'"
 
 peer=$(netbird_status connected "$frame_name")
 if [ -z "$peer" ]; then
-    echo 'Enter a one-off setup key, or press Return to use browser enrollment or the saved identity.'
-    tty_state=$(stty -g </dev/tty)
-    stty -echo </dev/tty
-    printf 'Setup key (optional): ' >&2
-    read -r setup_key </dev/tty
-    stty "$tty_state" </dev/tty
-    tty_state=
-    printf '\n'
+    if [ -z "$setup_key" ] && ! $browser_enrollment; then
+        echo 'Enter a one-off setup key, or press Return to use browser enrollment or the saved identity.'
+        tty_state=$(stty -g </dev/tty)
+        stty -echo </dev/tty
+        printf 'Setup key (optional): ' >&2
+        read -r setup_key </dev/tty
+        stty "$tty_state" </dev/tty
+        tty_state=
+        printf '\n'
+    fi
     if [ -n "$setup_key" ]; then
         [[ "$setup_key" =~ ^[[:alnum:]_-]{20,128}$ ]] || die 'Unexpected setup-key format.'
         key_staged=true
@@ -262,11 +286,14 @@ peer=
 for ((attempt=0; attempt<60; attempt++)); do
     running=$(device shell getprop init.svc.aqua_netbird 2>/dev/null || true)
     if [ "$running" = running ]; then
-        peer=$(netbird_status connected "$frame_name")
-        if [ -n "$peer" ]; then break; fi
+        if device shell 'test "$(getprop sys.boot_completed)" = 1 && ip -4 addr show dev wt0 | grep -q " inet "' >/dev/null 2>&1; then
+            peer=$(netbird_status connected "$frame_name")
+            if [ -n "$peer" ]; then break; fi
+        fi
         auth=$(device shell 'logcat -d -s sh' 2>/dev/null |
-            awk '/Use this URL to log in/{waiting=1; next}
-                waiting && match($0,/https:\/\//){link=substr($0,RSTART); waiting=0}
+            awk 'tolower($0) ~ /use this url to log in/ {waiting=3}
+                waiting && match($0,/https:\/\/[^[:space:]]+/){link=substr($0,RSTART,RLENGTH); waiting=0}
+                waiting {waiting--}
                 END{if(link!="") print link}' || true)
         if [ -n "$auth" ] && [ "$auth" != "$auth_shown" ]; then
             printf '\nFinish enrolling %s in your browser:\n%s\n' "$frame_name" "$auth"
@@ -275,8 +302,23 @@ for ((attempt=0; attempt<60; attempt++)); do
     fi
     sleep 4
 done
-[ -n "$peer" ] || die 'The peer is not visible from this computer. Check Wi-Fi, enrollment, the dashboard peer name, and your policy.'
-[ "$(device shell 'grep " /system " /proc/mounts' | awk '{print $4}' | cut -d, -f1)" = ro ] ||
+if [ -z "$peer" ]; then
+    printf 'Frame NetBird service: %s\n' "${running:-unavailable}" >&2
+    device shell 'logcat -d -s sh' 2>/dev/null |
+        awk 'tolower($0) ~ /error|failed|timeout|timed out/ {
+            gsub(/https:\/\/[^[:space:]]+/, "[URL]");
+            print
+        }' | tail -n 5 >&2 || true
+    die 'The peer is not visible from this computer. Check Wi-Fi, enrollment, the dashboard peer name, and your policy.'
+fi
+device shell '
+    while read -r device mountpoint filesystem options rest; do
+        if [ "$mountpoint" = /system ]; then
+            case ",$options," in *,ro,*) exit 0 ;; *) exit 1 ;; esac
+        fi
+    done </proc/mounts
+    exit 1
+' ||
     die 'Android has not restored the read-only system mount.'
 device shell "rm -f '$state/setup-key' '$state/setup-key.tmp'"
 key_staged=false

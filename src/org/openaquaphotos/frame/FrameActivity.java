@@ -20,7 +20,6 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextClock;
@@ -57,8 +56,8 @@ public final class FrameActivity extends Activity {
     private final Runnable advance = () -> move(1);
     private final Runnable rescan = () -> scan(false);
     private SharedPreferences prefs;
-    private ImageView image;
-    private ImageView previousImage;
+    private FramePhotoView image;
+    private FramePhotoView previousImage;
     private LinearLayout clock;
     private DisplayBrightness brightness;
     private long shuffleSeed;
@@ -136,9 +135,16 @@ public final class FrameActivity extends Activity {
     private View buildScreen() {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
-        previousImage = new ImageView(this);
+        root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int width = right - left;
+            int height = bottom - top;
+            if (width > 0 && height > 0 && (width != oldRight - oldLeft || height != oldBottom - oldTop)) {
+                prefs.edit().putInt("screen_width", width).putInt("screen_height", height).apply();
+            }
+        });
+        previousImage = new FramePhotoView(this);
         root.addView(previousImage, new FrameLayout.LayoutParams(-1, -1));
-        image = new ImageView(this);
+        image = new FramePhotoView(this);
         applyScale();
         image.setContentDescription("Current photo");
         image.setOnClickListener(v -> toggleControls());
@@ -388,7 +394,8 @@ public final class FrameActivity extends Activity {
             index = selected;
             displayPhoto(bitmap);
             empty.setVisibility(View.GONE);
-            prefs.edit().putString("current", photos.get(index).getPath()).apply();
+            prefs.edit().putString("current", photos.get(index).getPath())
+                    .putInt("photo_width", bitmap.getWidth()).putInt("photo_height", bitmap.getHeight()).apply();
             preloadNeighbors();
         } else {
             clearPhoto();
@@ -414,21 +421,21 @@ public final class FrameActivity extends Activity {
 
     private void displayPhoto(Bitmap bitmap) {
         image.animate().cancel();
-        boolean fade = prefs.getBoolean("fade", false) && image.getDrawable() != null;
-        previousImage.setImageDrawable(fade ? image.getDrawable() : null);
+        boolean fade = prefs.getBoolean("fade", false) && image.getPhoto() != null;
+        previousImage.setPhoto(fade ? image.getPhoto() : null);
         image.setAlpha(fade ? 0f : 1f);
-        image.setImageBitmap(bitmap);
+        image.setPhoto(bitmap);
         if (fade) {
             image.animate().alpha(1).setDuration(280)
-                    .withEndAction(() -> previousImage.setImageDrawable(null)).start();
+                    .withEndAction(() -> previousImage.setPhoto(null)).start();
         }
     }
 
     private void clearPhoto() {
         image.animate().cancel();
         image.setAlpha(1f);
-        image.setImageDrawable(null);
-        previousImage.setImageDrawable(null);
+        image.setPhoto(null);
+        previousImage.setPhoto(null);
         updateClock();
     }
 
@@ -657,9 +664,8 @@ public final class FrameActivity extends Activity {
     }
 
     private void applyScale() {
-        ImageView.ScaleType scale = prefs.getBoolean("fill", false)
-                ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER;
-        image.setScaleType(scale);
-        previousImage.setScaleType(scale);
+        boolean fill = prefs.getBoolean("fill", false);
+        image.setFill(fill);
+        previousImage.setFill(fill);
     }
 }

@@ -1,0 +1,30 @@
+#!/system/bin/sh
+set -eu
+umask 077
+state=/data/misc/aqua-manager
+cd "$state"
+{
+    IFS= read -r host
+    IFS= read -r name
+    IFS= read -r album
+    IFS= read -r port
+} <frame.conf
+
+mkdir -p "$state/thumbnails"
+chown 2000:2000 "$state/thumbnails"
+chmod 0700 "$state/thumbnails"
+
+# Returning to INPUT retains all existing NetBird and Android policy checks.
+iptables -N AQUA_MANAGER 2>/dev/null || iptables -L AQUA_MANAGER -n >/dev/null
+for iface in wlan0 wt0; do
+    iptables -C AQUA_MANAGER -i "$iface" -j RETURN 2>/dev/null ||
+        iptables -I AQUA_MANAGER 1 -i "$iface" -j RETURN
+done
+iptables -C AQUA_MANAGER -j DROP 2>/dev/null || iptables -A AQUA_MANAGER -j DROP
+iptables -C INPUT -p tcp --dport "$port" -j AQUA_MANAGER 2>/dev/null ||
+    iptables -I INPUT 1 -p tcp --dport "$port" -j AQUA_MANAGER
+
+printf '%s\n' "$$" >switchboard.pid
+exec "$state/aqua-frame-manager" -android-service -listen "0.0.0.0:$port" -host "$host" \
+    -name "$name" -album "$album" -thumbnail-cache "$state/thumbnails" -token-hash-file "$state/token.sha256" \
+    -cert "$state/server.crt" -key "$state/server.key"

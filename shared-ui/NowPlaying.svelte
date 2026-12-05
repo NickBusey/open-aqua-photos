@@ -1,0 +1,100 @@
+<script lang="ts" module>
+  import type { FrameRendering } from './GalleryThumbnail.svelte';
+
+  export type Playback = FrameRendering & { available: boolean; paused: boolean; path?: string };
+  export type Action = 'previous' | 'next' | 'pause' | 'play';
+</script>
+
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import GalleryThumbnail from './GalleryThumbnail.svelte';
+
+  let { read, control, thumbnail }: {
+    read: () => Promise<Playback>;
+    control: (action: Action) => Promise<unknown>;
+    thumbnail: (path: string, preview?: boolean) => string;
+  } = $props();
+
+  let playback = $state<Playback | null>(null);
+  let moving = $state(false);
+  let error = $state('');
+  let statusError = $state(false);
+  let reading = false;
+  let generation = 0;
+  let stopped = false;
+
+  async function refresh() {
+    if (reading || moving) return;
+    reading = true;
+    const request = generation;
+    try {
+      const result = await read();
+      if (!stopped && request === generation) {
+        playback = result;
+        statusError = false;
+      }
+    } catch {
+      if (!stopped && request === generation) statusError = true;
+    } finally {
+      reading = false;
+    }
+  }
+
+  async function send(action: Action) {
+    if (moving || !playback?.available || statusError) return;
+    moving = true;
+    generation++;
+    error = '';
+    try {
+      await control(action);
+    } catch (cause) {
+      if (!stopped) error = cause instanceof Error ? cause.message : String(cause);
+    } finally {
+      moving = false;
+      if (!stopped) void refresh();
+    }
+  }
+
+  onMount(() => {
+    void refresh();
+    const timer = window.setInterval(refresh, 3000);
+    return () => { stopped = true; window.clearInterval(timer); };
+  });
+</script>
+
+<section class="player" aria-label="Now playing">
+  <div class="art">
+    {#key playback?.path}
+      <GalleryThumbnail frame={playback ?? {}}
+        src={playback?.path ? thumbnail(playback.path) : undefined}
+        preview={playback?.path ? thumbnail(playback.path, true) : undefined}
+        empty={playback || statusError ? 'No preview' : 'Loading…'} />
+    {/key}
+  </div>
+  <div class="details">
+    <strong>Now playing</strong>
+    {#if !playback?.available || statusError}
+      <small>{statusError || playback ? 'Slideshow unavailable' : 'Checking slideshow…'}</small>
+    {/if}
+    <div class="controls">
+      <button type="button" disabled={moving || statusError || !playback?.available} onclick={() => send('previous')}>Previous</button>
+      <button type="button" disabled={moving || statusError || !playback?.available} onclick={() => send(playback?.paused ? 'play' : 'pause')}>
+        {playback?.paused ? 'Play' : 'Pause'}
+      </button>
+      <button type="button" disabled={moving || statusError || !playback?.available} onclick={() => send('next')}>Next</button>
+    </div>
+    {#if error}<small role="alert">{error}</small>{/if}
+  </div>
+</section>
+
+<style>
+  .player { display: flex; gap: 9px; align-items: center; margin: 0; }
+  .art { width: 92px; flex: 0 0 auto; background: #e1ebe9; border-radius: 7px; overflow: hidden; }
+  .details { display: grid; gap: 4px; }
+  .details strong { font-size: 0.8rem; }
+  .details small { font-size: 0.73rem; color: #475f62; }
+  .controls { display: flex; flex-wrap: wrap; gap: 4px; }
+  button { background: white; color: #14595b; border: 1px solid #b7ccca; border-radius: 6px; padding: 5px 8px; font: inherit; font-size: 0.74rem; font-weight: 650; cursor: pointer; }
+  button:disabled { cursor: default; opacity: 0.6; }
+  button:focus-visible { outline: 2px solid #14595b; outline-offset: 2px; }
+</style>

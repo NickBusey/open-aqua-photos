@@ -1,0 +1,72 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+)
+
+type playbackView struct {
+	Available    bool   `json:"available"`
+	Paused       bool   `json:"paused"`
+	Path         string `json:"path,omitempty"`
+	ScreenWidth  int    `json:"screenWidth,omitempty"`
+	ScreenHeight int    `json:"screenHeight,omitempty"`
+	PhotoWidth   int    `json:"photoWidth,omitempty"`
+	PhotoHeight  int    `json:"photoHeight,omitempty"`
+	Fill         bool   `json:"fill,omitempty"`
+}
+
+// Playback reads the current photo and playback controls from a frame.
+func (s *FrameService) Playback(ctx context.Context, host string) (playbackView, error) {
+	frame, err := s.findFrame(host)
+	if err != nil {
+		return playbackView{}, err
+	}
+	reply, err := fetchFrameMedia(ctx, frame, "playback", nil, "", 32<<10)
+	if reply.code == http.StatusNotFound {
+		return playbackView{}, nil
+	}
+	if err != nil {
+		return playbackView{}, err
+	}
+	var view playbackView
+	if err := json.Unmarshal(reply.body, &view); err != nil {
+		return view, err
+	}
+	if view.Available {
+		s.playbackURLs.Store(host, reply.url)
+	}
+	return view, nil
+}
+
+// ControlPlayback sends one action to the last reachable playback API.
+func (s *FrameService) ControlPlayback(ctx context.Context, host, action string) error {
+	switch action {
+	case "previous", "next", "pause", "play":
+	default:
+		return fmt.Errorf("invalid playback action")
+	}
+	frame, err := s.findFrame(host)
+	if err != nil {
+		return err
+	}
+	if active, ok := s.playbackURLs.Load(host); ok && active == frame.APIFallbackURL && frame.APIFallbackURL != "" {
+		frame.APIURL = frame.APIFallbackURL
+	}
+	body, _ := json.Marshal(map[string]string{"action": action})
+	reply, err := requestFrameAPI(ctx, frame, http.MethodPost, "playback", nil, "", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	defer reply.Body.Close()
+	if reply.StatusCode != http.StatusNoContent {
+		message, _ := io.ReadAll(io.LimitReader(reply.Body, 1024))
+		return fmt.Errorf("%s", strings.TrimSpace(string(message)))
+	}
+	return nil
+}

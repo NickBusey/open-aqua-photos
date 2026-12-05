@@ -1,0 +1,9 @@
+service aqua_manager /system/bin/logwrapper /system/bin/sh /data/misc/aqua-manager/start
+    class late_start
+    user root
+    group root inet
+    seclabel u:r:su:s0
+    disabled
+
+on property:sys.boot_completed=1
+    start aqua_manager

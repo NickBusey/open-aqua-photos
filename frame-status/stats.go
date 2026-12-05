@@ -36,16 +36,23 @@ dumpsys -t 2 sensorservice 2>/dev/null | grep -i -A 12 'light: last'
 `
 
 type FrameStatus struct {
-	UptimeSeconds *int64        `json:"uptimeSeconds"`
-	CPUPercent    *float64      `json:"cpuPercent"`
-	OnlineCores   int           `json:"onlineCores,omitempty"`
-	Load1Minute   *float64      `json:"load1Minute"`
-	Memory        *Capacity     `json:"memory"`
-	Storage       *Capacity     `json:"storage"`
-	Temperatures  []Temperature `json:"temperatures,omitempty"`
-	AmbientLux    *float64      `json:"ambientLux"`
-	Android       string        `json:"android,omitempty"`
-	Error         string        `json:"error,omitempty"`
+	UptimeSeconds *int64          `json:"uptimeSeconds"`
+	CPUPercent    *float64        `json:"cpuPercent"`
+	OnlineCores   int             `json:"onlineCores,omitempty"`
+	Load1Minute   *float64        `json:"load1Minute"`
+	Memory        *Capacity       `json:"memory"`
+	Storage       *Capacity       `json:"storage"`
+	Temperatures  []Temperature   `json:"temperatures,omitempty"`
+	AmbientLux    *float64        `json:"ambientLux"`
+	Android       string          `json:"android,omitempty"`
+	ManagerURL    string          `json:"managerUrl,omitempty"`
+	Build         *managerBuild   `json:"build,omitempty"`
+	Update        *managerRelease `json:"update,omitempty"`
+	UpdateCurrent bool            `json:"updateCurrent,omitempty"`
+	UpdateRunning bool            `json:"updateRunning,omitempty"`
+	UpdateMessage string          `json:"updateMessage,omitempty"`
+	UpdateError   string          `json:"updateError,omitempty"`
+	Error         string          `json:"error,omitempty"`
 }
 
 type Capacity struct {

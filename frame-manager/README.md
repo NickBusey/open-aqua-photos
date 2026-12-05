@@ -1,0 +1,30 @@
+# Aqua Frame Manager
+
+Each Aqua Frame hosts a SvelteKit 3 management page and an HTTPS API. Use the browser on the same Wi-Fi network or over NetBird. Each frame has its own password and keeps the working copy of its album.
+
+## Build and install
+
+Build with Node.js 22.17 or later and Go 1.26 or later. The frame needs the stock Android 7.1 engineering build, NetBird, and the key-authenticated SSH profile from [USB provisioning](../provisioning/README.md).
+
+```sh
+npm --prefix frame-manager/frontend ci
+npm --prefix frame-manager/frontend run build
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go -C frame-manager build -trimpath -ldflags='-s -w' -o bin/aqua-frame-manager .
+python3 provisioning/install-frame-manager.py FRAME_SSH_ALIAS --persist
+```
+
+The installer prints the Wi-Fi and NetBird URLs. On a shared Wi-Fi network, pass `--local-transfer YOUR_COMPUTER_WIFI_IP` to transfer the compressed program over Wi-Fi. The installer still sends configuration and keys over pinned SSH and verifies the program’s SHA-256 digest before starting it.
+
+The app defaults to the Aqua Photos album at `/storage/emulated/0/Pictures/AquaFrame`. Set `--album` during installation if the frame plays photos from another folder.
+
+## Sign in
+
+Both URLs ask for the username `aqua` and the password in `~/.config/open-aqua-photos/FRAME_SSH_ALIAS/manager-token` on the computer that installed the manager. The installer generates a per-frame TLS certificate. To use the browser, trust the frame’s `manager-ca.crt` from the same folder on the client device, or supply a certificate and key from a CA your clients already trust. The generated certificate covers the NetBird hostname and the frame’s Wi-Fi IP at install time. If that IP changes, rerun the installer to update the certificate.
+
+Use **Photo album** to browse, download, upload, rename, or move photos to Trash. Open **View Trash** to restore photos. Uploads accept JPEG, PNG, and WebP files up to 64 MiB each.
+
+## Fleet status API
+
+Use the frame password as a bearer token for `GET /api/v1/status`. The response includes the API version, frame name, uptime, CPU, memory, album storage usage, temperature, and the last available light reading. A reading is omitted or null when Android does not expose it.
+
+The Wails dashboard accepts `apiUrl`, `apiTokenFile`, an optional `apiCaFile`, and an optional `apiFallbackUrl` per frame in `~/.config/open-aqua-photos/frames.json`. It polls configured APIs independently and opens each frame’s manager in your browser. Keep a frame’s existing SSH profile for maintenance.

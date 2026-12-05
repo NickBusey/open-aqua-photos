@@ -20,7 +20,7 @@ The build installs as a separate app for USB testing. Its Android Home entry is 
 
 ## Set up and check frames
 
-Use the [desktop dashboard](frame-status/README.md) to provision frames over USB, check uptime, and open an SSH terminal.
+Use the [desktop dashboard](frame-status/README.md) to provision frames over USB, check uptime, and open an SSH terminal. Open a [frame’s management page](frame-manager/README.md) over Wi-Fi or NetBird to manage its album directly.
 
 ## Build and install over USB
 

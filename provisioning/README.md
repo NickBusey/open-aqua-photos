@@ -4,10 +4,10 @@ The installer targets the Dragon Touch Modern 10 Aqua with an Allwinner A63, And
 
 ## Prepare the computer and network
 
-1. Install [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools), Python 3, Go 1.26 or newer, curl, OpenSSH, and the NetBird client. Use macOS or Linux with Bash. Connect the computer's NetBird client to the network the frame will join.
-2. In your NetBird dashboard, add a **TCP** policy that allows port **2222** from the administrator computers’ peer group to the frames’ peer group. The frame accepts the configured SSH public key for the Android `shell` account, which can run administrative commands using `su 0`. [NetBird access policies](https://docs.netbird.io/manage/peers/access-control)
+1. Install Python 3, Go 1.26 or newer, curl, OpenSSH, and the NetBird client. Use macOS or Linux with Bash. Connect the computer's NetBird client to the network the frame will join. For command-line use, install [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools). The [desktop dashboard](../frame-status/README.md#set-up-a-frame) can fetch ADB automatically.
+2. In your NetBird dashboard, allow **TCP 2222** from the administrator computers’ peer group to the frames’ peer group. Also allow **TCP 5900** for VNC, which is enabled by default in the dashboard. The frame accepts the configured SSH public key for the Android `shell` account, which can run administrative commands using `su 0`. [NetBird access policies](https://docs.netbird.io/manage/peers/access-control)
 3. Create a **one-off** setup key for each frame. Assign it to the frame peer group and leave **Ephemeral** off. You can also enroll in a browser and assign the peer to the group afterward. [NetBird setup keys](https://docs.netbird.io/manage/peers/register-machines-using-setup-keys)
-4. Build and sign the APK using the [build instructions](../README.md), or have a signed APK for `org.openaquaphotos.frame` ready.
+4. The installer builds a signed Aqua Photos APK if the project build is missing. On macOS (Apple silicon or Intel) and 64-bit x86 Linux, it downloads the JDK and Android build tools if needed. The signing key stays under `~/.local/share/open-aqua-photos` for future updates. To use your own tools or signing key, see the [build instructions](../README.md).
 
 ## Run the installer
 
@@ -20,7 +20,7 @@ bash provisioning/deploy.sh --check
 bash provisioning/deploy.sh
 ```
 
-Enter the NetBird HTTPS management URL and a unique frame name. You can set them in the dashboard or pass `--management-url URL` and `--frame-name NAME`. When the frame needs enrollment, enter a one-off setup key at the hidden prompt or press Return to enroll in the browser. Use `--serial SERIAL` to select a frame if several are connected over USB.
+Enter a unique frame name. The installer uses the computer’s connected NetBird server by default. You can choose a server in the dashboard or pass `--management-url URL`. For unattended enrollment, set `AQUA_NETBIRD_SETUP_KEY_FILE` to a private file containing the one-off key. The dashboard otherwise uses browser enrollment. In the command-line installer, enter a one-off key at the hidden prompt or press Return to enroll in the browser. Use `--serial SERIAL` to select a frame if several are connected over USB.
 
 The installer reuses or generates a dedicated Ed25519 client key. Use `--ssh-key /path/to/private-key` to choose an existing key. The frame receives the public key, and the installer reads the frame’s host public key over USB to pin it locally. It prints the SSH profile path and verifies uptime after setup.
 

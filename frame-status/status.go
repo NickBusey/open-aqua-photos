@@ -11,19 +11,30 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
 var validHost = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.-]*$`)
 
 type FrameService struct {
-	inventory string
+	inventory     string
+	provisioning  string
+	updateMu      sync.Mutex
+	managerJobs   map[string]managerJob
+	managerBuilds map[string]*managerBuild
+	playbackURLs  sync.Map
+	thumbnails    *frameThumbnailCache
 }
 
 type Frame struct {
-	Name      string `json:"name"`
-	Host      string `json:"host"`
-	SSHConfig string `json:"sshConfig,omitempty"`
+	Name           string `json:"name"`
+	Host           string `json:"host"`
+	SSHConfig      string `json:"sshConfig,omitempty"`
+	APIURL         string `json:"apiUrl,omitempty"`
+	APIFallbackURL string `json:"apiFallbackUrl,omitempty"`
+	APITokenFile   string `json:"apiTokenFile,omitempty"`
+	APICAFile      string `json:"apiCaFile,omitempty"`
 }
 
 // List returns the configured frames without opening any SSH connections.
@@ -57,6 +68,28 @@ func (s *FrameService) Status(ctx context.Context, host string) (FrameStatus, er
 	target, err := s.findFrame(host)
 	if err != nil {
 		return FrameStatus{}, err
+	}
+	if target.APIURL != "" {
+		status := apiStatus(ctx, target)
+		s.updateMu.Lock()
+		if status.Error == "" {
+			if s.managerBuilds == nil {
+				s.managerBuilds = make(map[string]*managerBuild)
+			}
+			s.managerBuilds[host] = status.Build
+		}
+		job := s.managerJobs[host]
+		s.updateMu.Unlock()
+		status.UpdateRunning, status.UpdateMessage, status.UpdateError = job.running, job.message, job.error
+		if status.Error == "" && !job.running {
+			if release, err := s.stagedManager(); err == nil {
+				status.UpdateCurrent = release.matches(status.Build)
+				if release.newerThan(status.Build) {
+					status.Update = &release
+				}
+			}
+		}
+		return status, nil
 	}
 	return checkFrame(ctx, target), nil
 }

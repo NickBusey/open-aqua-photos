@@ -31,6 +31,12 @@ def main():
         return
 
     status = json.load(sys.stdin)
+    if command == "current-url":
+        management = status["management"]
+        if not management["connected"]:
+            raise ValueError("Connect this computer to NetBird first.")
+        print(management_url(management["url"]))
+        return
     if command == "network":
         management = status["management"]
         if not management["connected"] or management_url(management["url"]) != value:

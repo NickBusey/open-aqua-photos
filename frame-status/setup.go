@@ -8,20 +8,25 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
 var usbSerial = regexp.MustCompile(`^[a-zA-Z0-9_.-]+$`)
+var netBirdSetupKey = regexp.MustCompile(`^[a-zA-Z0-9_-]{20,128}$`)
 
 type SetupService struct {
 	directory string
 	inventory string
+	mu        sync.Mutex
+	run       string
 }
 
 type USBFrame struct {
-	Serial string `json:"serial"`
-	Ready  bool   `json:"ready"`
-	Detail string `json:"detail"`
+	Serial      string `json:"serial"`
+	Ready       bool   `json:"ready"`
+	Detail      string `json:"detail"`
+	WiFiMissing bool   `json:"wifiMissing"`
 }
 
 type SetupOptions struct {
@@ -30,32 +35,10 @@ type SetupOptions struct {
 	ManagementURL string `json:"managementURL"`
 	APK           string `json:"apk"`
 	SSHKey        string `json:"sshKey"`
+	SetupKey      string `json:"setupKey"`
 	RepairStock   bool   `json:"repairStock"`
 	VNC           bool   `json:"vnc"`
 	MakeHome      bool   `json:"makeHome"`
-}
-
-func adbPath() (string, error) {
-	if configured := os.Getenv("AQUA_ADB"); configured != "" {
-		path, err := exec.LookPath(configured)
-		if err != nil {
-			return "", err
-		}
-		return filepath.Abs(path)
-	}
-	if adb, err := exec.LookPath("adb"); err == nil {
-		return adb, nil
-	}
-	home, _ := os.UserHomeDir()
-	for _, root := range []string{os.Getenv("ANDROID_HOME"), os.Getenv("ANDROID_SDK_ROOT"), filepath.Join(home, "Library", "Android", "sdk")} {
-		if root == "" {
-			continue
-		}
-		if adb, err := exec.LookPath(filepath.Join(root, "platform-tools", "adb")); err == nil {
-			return adb, nil
-		}
-	}
-	return "", fmt.Errorf("install Android Platform Tools or set AQUA_ADB")
 }
 
 func (s *SetupService) script() (string, error) {
@@ -68,11 +51,11 @@ func (s *SetupService) script() (string, error) {
 
 // USBFrames lists USB devices and runs the installer's read-only preflight.
 func (s *SetupService) USBFrames(ctx context.Context) ([]USBFrame, error) {
-	adb, err := adbPath()
+	script, err := s.script()
 	if err != nil {
 		return nil, err
 	}
-	script, err := s.script()
+	adb, err := adbPath(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -106,6 +89,10 @@ func (s *SetupService) USBFrames(ctx context.Context) ([]USBFrame, error) {
 		if fields[1] == "device" {
 			frame.Detail, err = preflight(ctx, adb, script, frame.Serial)
 			frame.Ready = err == nil
+			if frame.Ready {
+				dns, err := exec.CommandContext(ctx, adb, append(args, "-s", frame.Serial, "shell", "getprop", "net.dns1")...).Output()
+				frame.WiFiMissing = err == nil && strings.TrimSpace(string(dns)) == ""
+			}
 		}
 		frames = append(frames, frame)
 	}
@@ -128,11 +115,18 @@ func (s *SetupService) OpenInstaller(ctx context.Context, setup SetupOptions) er
 	if !usbSerial.MatchString(setup.Serial) {
 		return fmt.Errorf("select an attached USB frame")
 	}
+	if strings.TrimSpace(setup.FrameName) == "" {
+		return fmt.Errorf("enter a frame name")
+	}
+	setupKey := strings.TrimSpace(setup.SetupKey)
+	if setupKey != "" && !netBirdSetupKey.MatchString(setupKey) {
+		return fmt.Errorf("enter a valid NetBird setup key")
+	}
 	script, err := s.script()
 	if err != nil {
 		return err
 	}
-	adb, err := adbPath()
+	adb, err := adbPath(ctx)
 	if err != nil {
 		return err
 	}
@@ -142,16 +136,20 @@ func (s *SetupService) OpenInstaller(ctx context.Context, setup SetupOptions) er
 		return fmt.Errorf("%s", message)
 	}
 
-	args := []string{"env", "AQUA_ADB=" + adb, "AQUA_DEPLOY_INVENTORY=" + s.inventory}
+	args := []string{"env", "AQUA_ADB=" + adb, "AQUA_ADB_PORT=" + os.Getenv("AQUA_ADB_PORT"), "AQUA_DEPLOY_INVENTORY=" + s.inventory}
 	for _, key := range []string{
-		"PATH", "AQUA_ADB_PORT", "AQUA_MANAGEMENT_URL", "AQUA_NETBIRD", "AQUA_VENDOR_ZIP",
+		"PATH", "AQUA_MANAGEMENT_URL", "AQUA_NETBIRD", "AQUA_VENDOR_ZIP",
+		"AQUA_NETBIRD_SETUP_KEY_FILE", "AQUA_VNC_APK", "XDG_CACHE_HOME", "XDG_STATE_HOME",
 		"JAVA_HOME", "ANDROID_JAR", "ANDROID_BUILD_TOOLS", "AQUA_KEYSTORE", "AQUA_KEY_PASS_FILE",
 	} {
+		if key == "AQUA_NETBIRD_SETUP_KEY_FILE" && setupKey != "" {
+			continue
+		}
 		if value, ok := os.LookupEnv(key); ok {
 			args = append(args, key+"="+value)
 		}
 	}
-	args = append(args, "bash", script, "--serial", setup.Serial)
+	args = append(args, "bash", script, "--serial", setup.Serial, "--browser-enrollment")
 	for _, option := range [][2]string{
 		{"--frame-name", setup.FrameName}, {"--management-url", setup.ManagementURL},
 		{"--apk", setup.APK}, {"--ssh-key", setup.SSHKey},
@@ -169,7 +167,7 @@ func (s *SetupService) OpenInstaller(ctx context.Context, setup SetupOptions) er
 	if setup.MakeHome {
 		args = append(args, "--make-home")
 	}
-	return openTerminal(args)
+	return s.startSetup(args, setupKey)
 }
 
 func (s *FrameService) OpenSSH(host string) error {
