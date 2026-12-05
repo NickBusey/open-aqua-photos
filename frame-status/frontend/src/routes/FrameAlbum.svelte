@@ -3,11 +3,12 @@
   import GalleryPagination from '../../../../shared-ui/GalleryPagination.svelte';
   import GalleryThumbnail from '../../../../shared-ui/GalleryThumbnail.svelte';
 
-  let { host, name, updatedAt }: { host: string; name: string; updatedAt: number } = $props();
+  let { host, name, updatedAt, openPhoto }: {
+    host: string; name: string; updatedAt: number; openPhoto: (path: string) => void;
+  } = $props();
 
   type Photo = { path: string; name: string; previewUrl?: string; previewData?: string };
   let pageSize = $state(12);
-  let open = $state(true);
   let loading = $state(false);
   let error = $state('');
   let photos = $state<Photo[]>([]);
@@ -52,21 +53,13 @@
     }
   }
 
-  function toggle() {
-    open = !open;
-    if (open) {
-      recoveryAttempts = 0;
-      void load(0);
-    }
-  }
-
   function retry() {
     recoveryAttempts = 0;
     void load(request.offset, request.limit);
   }
 
   $effect(() => {
-    if (!open || loading || !error || updatedAt <= lastAttempt || recoveryAttempts >= 2) return;
+    if (loading || !error || updatedAt <= lastAttempt || recoveryAttempts >= 2) return;
     recoveryAttempts++;
     untrack(() => { void load(request.offset, request.limit); });
   });
@@ -74,49 +67,46 @@
   onMount(() => { void load(0); });
 </script>
 
-<div class="album">
-  <button type="button" class="secondary" aria-expanded={open} aria-controls={`album-${host}`} onclick={toggle}>
-    {open ? 'Hide album' : 'Browse album'}
-  </button>
-  {#if open}
-    <section id={`album-${host}`} aria-label={`Album on ${name}`}>
-      {#if loading && !photos.length}
-        <p role="status">Loading photo album…</p>
-      {/if}
-      {#if error}
-        <p role="alert">{error}</p>
-        <button type="button" class="secondary" onclick={retry}>Retry album</button>
-      {/if}
-      {#if photos.length}
-        <ul class="gallery">
-          {#each photos as photo (photo.path)}
-            <li>
-              {#key generation}
-                {@const url = `/_frame/thumbnail?${new URLSearchParams({ host, path: photo.path })}`}
-                <GalleryThumbnail src={url}
-                  preview={photo.previewData ? `data:image/jpeg;base64,${photo.previewData}` : photo.previewUrl ? `${url}&size=preview` : undefined}
-                  onfailure={() => { failures[photo.path] = true; }} />
-              {/key}
-              <span class="name" title={photo.name}>{photo.name}</span>
-            </li>
-          {/each}
-        </ul>
-        {#if failed}<button type="button" class="secondary" disabled={loading} onclick={() => load(offset)}>Retry thumbnails</button>{/if}
-      {:else if !loading && !error}
-        <p>There are no photos in this album.</p>
-      {/if}
-      {#if albumLoaded && !error}
-        <GalleryPagination {offset} {pageSize} {total} busy={loading} count={photos.length}
-          onpage={load} onpagesize={(size) => load(0, size)} />
-      {/if}
-    </section>
+<section class="album" aria-label={`Album on ${name}`}>
+  {#if loading && !photos.length}
+    <p role="status">Loading photo album…</p>
   {/if}
-</div>
+  {#if error}
+    <p role="alert">{error}</p>
+    <button type="button" class="secondary" onclick={retry}>Retry album</button>
+  {/if}
+  {#if photos.length}
+    <ul class="gallery">
+      {#each photos as photo (photo.path)}
+        <li>
+          {#key generation}
+            {@const url = `/_frame/thumbnail?${new URLSearchParams({ host, path: photo.path })}`}
+            <button class="photo" type="button" aria-label={`Open photo ${photo.name}`} onclick={() => openPhoto(photo.path)}>
+              <GalleryThumbnail src={url} photoAspect
+                preview={photo.previewData ? `data:image/jpeg;base64,${photo.previewData}` : photo.previewUrl ? `${url}&size=preview` : undefined}
+                onfailure={() => { failures[photo.path] = true; }} />
+            </button>
+          {/key}
+          <span class="name" title={photo.name}>{photo.name}</span>
+        </li>
+      {/each}
+    </ul>
+    {#if failed}<button type="button" class="secondary" disabled={loading} onclick={() => load(offset)}>Retry thumbnails</button>{/if}
+  {:else if !loading && !error}
+    <p>There are no photos in this album.</p>
+  {/if}
+  {#if albumLoaded && !error}
+    <GalleryPagination {offset} {pageSize} {total} busy={loading} count={photos.length}
+      onpage={load} onpagesize={(size) => load(0, size)} />
+  {/if}
+</section>
 
 <style>
   .album { grid-column: 1 / -1; }
   p { color: #475f62; font-size: 0.9rem; }
-  .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; list-style: none; margin: 12px 0; padding: 0; }
+  .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); align-items: start; gap: 8px; list-style: none; margin: 12px 0; padding: 0; }
   li { min-width: 0; overflow: hidden; border: 1px solid #d1dfde; border-radius: 7px; }
+  button.photo { display: block; width: 100%; padding: 0; border: 0; border-radius: 0; background: #e1ebe9; }
+  button.photo:focus-visible { outline-offset: -2px; }
   .name { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 0.75rem; padding: 6px; }
 </style>

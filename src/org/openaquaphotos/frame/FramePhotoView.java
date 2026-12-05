@@ -38,8 +38,7 @@ final class FramePhotoView extends View {
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if (photo == null || getWidth() == 0 || getHeight() == 0) return;
-        boolean opposite = Integer.signum(getWidth() - getHeight())
-                * Integer.signum(photo.getWidth() - photo.getHeight()) < 0;
+        boolean opposite = oppositeOrientation(getWidth(), getHeight(), photo.getWidth(), photo.getHeight());
         canvas.drawColor(Color.BLACK);
         if (opposite) {
             if (backdrop == null) backdrop = blur(photo);
@@ -47,6 +46,14 @@ final class FramePhotoView extends View {
             canvas.drawColor(0x29000000);
         }
         drawPhoto(canvas, photo, fill && !opposite);
+    }
+
+    static boolean coversScreen(boolean fill, int width, int height, int photoWidth, int photoHeight) {
+        return fill && !oppositeOrientation(width, height, photoWidth, photoHeight);
+    }
+
+    static boolean oppositeOrientation(int width, int height, int photoWidth, int photoHeight) {
+        return Integer.signum(width - height) * Integer.signum(photoWidth - photoHeight) < 0;
     }
 
     private void drawPhoto(Canvas canvas, Bitmap bitmap, boolean cover) {

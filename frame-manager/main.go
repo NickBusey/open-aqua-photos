@@ -34,10 +34,28 @@ func main() {
 	certFile := flag.String("cert", "", "TLS certificate file")
 	keyFile := flag.String("key", "", "TLS private key file")
 	device := flag.Bool("android-service", false, "bind as root and serve as the Android shell user with shared storage access")
+	recoverUploaders := flag.Bool("recover-stock-uploaders", false, "restore uploader credits for imported CloudPhotoFrame photos and exit")
 	flag.Parse()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *recoverUploaders {
+		root, err := os.OpenRoot(*album)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return
+			}
+			log.Fatal(err)
+		}
+		defer root.Close()
+		app := &manager{root: root}
+		count, err := app.recoverLegacyUploaders(ctx)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("CloudPhotoFrame uploader credits restored: %d.\n", count)
+		return
+	}
 	if (*certFile == "") != (*keyFile == "") || (*device && *certFile == "") {
 		log.Fatal("the Android manager requires a TLS certificate and key")
 	}

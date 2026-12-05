@@ -43,7 +43,7 @@ with open(apk, "rb") as source:
     for block in iter(lambda: source.read(1024 * 1024), b""):
         digest.update(block)
 directory = pathlib.Path(directory)
-helper = (directory / "update-apk.sh").read_text()
+helper = "\n".join((directory / path).read_text() for path in ("wifi-return-permission.sh", "update-apk.sh"))
 if migration == "migrate":
     helper = (directory / "migrate-apk-signing-key.sh").read_text() + "\n" + helper
 parts = ["/system/xbin/su", "0", "/system/bin/sh", "-c", helper,

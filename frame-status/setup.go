@@ -149,7 +149,7 @@ func (s *SetupService) OpenInstaller(ctx context.Context, setup SetupOptions) er
 			args = append(args, key+"="+value)
 		}
 	}
-	args = append(args, "bash", script, "--serial", setup.Serial, "--browser-enrollment")
+	args = append(args, "bash", script, "--serial", setup.Serial, "--browser-enrollment", "--install-manager")
 	for _, option := range [][2]string{
 		{"--frame-name", setup.FrameName}, {"--management-url", setup.ManagementURL},
 		{"--apk", setup.APK}, {"--ssh-key", setup.SSHKey},

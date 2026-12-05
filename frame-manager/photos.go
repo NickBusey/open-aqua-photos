@@ -46,10 +46,13 @@ func (m *manager) routes(ui fs.FS) *http.ServeMux {
 	mux.HandleFunc("GET /api/v1/status", m.status)
 	mux.HandleFunc("GET /api/v1/playback", m.readPlayback)
 	mux.HandleFunc("POST /api/v1/playback", m.controlPlayback)
+	mux.HandleFunc("GET /api/v1/settings", m.readSettings)
+	mux.HandleFunc("PUT /api/v1/settings", m.writeSettings)
 	mux.HandleFunc("GET /api/v1/photos", m.list)
 	mux.HandleFunc("GET /api/v1/photos/thumbnail", m.thumbnail)
 	mux.HandleFunc("GET /api/v1/photos/file", m.stream)
 	mux.HandleFunc("PUT /api/v1/photos/file", m.upload)
+	mux.HandleFunc("PUT /api/v1/photos/motion", m.uploadMotion)
 	mux.HandleFunc("PATCH /api/v1/photos/file", m.rename)
 	mux.HandleFunc("DELETE /api/v1/photos/file", m.trash)
 	mux.HandleFunc("POST /api/v1/photos/restore", m.restore)
@@ -208,13 +211,20 @@ func (m *manager) openPhoto(location string) (*os.File, fs.FileInfo, error) {
 
 func (m *manager) upload(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("path")
+	uploader := strings.TrimSpace(r.URL.Query().Get("uploader"))
 	if !validPhoto(name) {
 		http.Error(w, "Choose a JPEG, PNG, or WebP photo", http.StatusBadRequest)
 		return
 	}
+	if !validDisplayText(uploader, 80) {
+		http.Error(w, "Enter an uploader name of up to 80 characters.", http.StatusBadRequest)
+		return
+	}
 	m.photo.Lock()
 	defer m.photo.Unlock()
-	if err := m.writePhoto(name, http.MaxBytesReader(w, r.Body, 64<<20)); err != nil {
+	if err := m.writeAlbumFile(name, http.MaxBytesReader(w, r.Body, 64<<20), uploader, func(header []byte) bool {
+		return http.DetectContentType(header) == photoType(name)
+	}); err != nil {
 		var excess *http.MaxBytesError
 		switch {
 		case errors.Is(err, fs.ErrExist):
@@ -233,7 +243,7 @@ func (m *manager) upload(w http.ResponseWriter, r *http.Request) {
 
 var errWrongImage = errors.New("The file does not match its image extension")
 
-func (m *manager) writePhoto(name string, body io.Reader) error {
+func (m *manager) writeAlbumFile(name string, body io.Reader, uploader string, matches func([]byte) bool) error {
 	if _, err := m.root.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
 		if err == nil {
 			return fs.ErrExist
@@ -245,7 +255,7 @@ func (m *manager) writePhoto(name string, body io.Reader) error {
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
 		return err
 	}
-	if http.DetectContentType(header[:n]) != photoType(name) {
+	if !matches(header[:n]) {
 		return errWrongImage
 	}
 	directory := path.Dir(name)
@@ -267,7 +277,18 @@ func (m *manager) writePhoto(name string, body io.Reader) error {
 	if err != nil {
 		return err
 	}
-	return m.movePhoto(tmp, name)
+	if validPhoto(name) {
+		if err := m.recordUploader(tmp, name, uploader); err != nil {
+			return err
+		}
+	}
+	if err := m.movePhoto(tmp, name); err != nil {
+		if uploader != "" {
+			return errors.Join(err, m.root.Remove(photoInfoPath(name)))
+		}
+		return err
+	}
+	return nil
 }
 
 func (m *manager) rename(w http.ResponseWriter, r *http.Request) {
@@ -307,7 +328,7 @@ func (m *manager) restore(w http.ResponseWriter, r *http.Request) {
 func (m *manager) moveResponse(w http.ResponseWriter, from, to string) {
 	m.photo.Lock()
 	defer m.photo.Unlock()
-	if err := m.movePhoto(from, to); err != nil {
+	if err := m.movePhotoWithCompanions(from, to); err != nil {
 		switch {
 		case errors.Is(err, fs.ErrExist):
 			http.Error(w, "A photo with that name already exists", http.StatusConflict)

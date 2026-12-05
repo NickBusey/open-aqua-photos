@@ -9,10 +9,11 @@
   import { onMount } from 'svelte';
   import GalleryThumbnail from './GalleryThumbnail.svelte';
 
-  let { read, control, thumbnail }: {
+  let { read, control, thumbnail, openPhoto }: {
     read: () => Promise<Playback>;
     control: (action: Action) => Promise<unknown>;
     thumbnail: (path: string, preview?: boolean) => string;
+    openPhoto?: (path: string) => void;
   } = $props();
 
   let playback = $state<Playback | null>(null);
@@ -62,15 +63,24 @@
   });
 </script>
 
-<section class="player" aria-label="Now playing">
-  <div class="art">
+{#snippet previewArt()}
     {#key playback?.path}
       <GalleryThumbnail frame={playback ?? {}}
         src={playback?.path ? thumbnail(playback.path) : undefined}
         preview={playback?.path ? thumbnail(playback.path, true) : undefined}
         empty={playback || statusError ? 'No preview' : 'Loading…'} />
     {/key}
-  </div>
+{/snippet}
+
+<section class="player" aria-label="Now playing">
+  {#if openPhoto && playback?.path}
+    {@const path = playback.path}
+    <button type="button" class="art photo-button" aria-label="Open current photo" onclick={() => openPhoto?.(path)}>
+      {@render previewArt()}
+    </button>
+  {:else}
+    <div class="art">{@render previewArt()}</div>
+  {/if}
   <div class="details">
     <strong>Now playing</strong>
     {#if !playback?.available || statusError}
@@ -97,4 +107,5 @@
   button { background: white; color: #14595b; border: 1px solid #b7ccca; border-radius: 6px; padding: 5px 8px; font: inherit; font-size: 0.74rem; font-weight: 650; cursor: pointer; }
   button:disabled { cursor: default; opacity: 0.6; }
   button:focus-visible { outline: 2px solid #14595b; outline-offset: 2px; }
+  button.photo-button { padding: 0; border: 0; border-radius: 7px; }
 </style>

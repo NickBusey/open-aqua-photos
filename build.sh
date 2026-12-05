@@ -15,10 +15,10 @@ trap 'rm -rf "$tmp"' EXIT
 
 "$tools/aapt2" compile --dir res -o "$tmp/resources.zip"
 "$tools/aapt2" link -I "$ANDROID_JAR" --manifest AndroidManifest.xml \
-    -o "$tmp/resources.apk" "$tmp/resources.zip"
+    --java "$tmp/generated" -o "$tmp/resources.apk" "$tmp/resources.zip"
 
 mkdir -p "$tmp/classes" "$tmp/dex"
-find src -name '*.java' -print0 | xargs -0 "$JAVA_HOME/bin/javac" --release 8 \
+find src "$tmp/generated" -name '*.java' -print0 | xargs -0 "$JAVA_HOME/bin/javac" --release 8 \
     -classpath "$ANDROID_JAR" -d "$tmp/classes"
 "$JAVA_HOME/bin/jar" cf "$tmp/classes.jar" -C "$tmp/classes" .
 "$tools/d8" --min-api 25 --lib "$ANDROID_JAR" --output "$tmp/dex" "$tmp/classes.jar"

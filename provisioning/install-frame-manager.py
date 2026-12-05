@@ -79,6 +79,16 @@ start_manager() {
 }
 """
 
+IMPORT_UPLOADERS = r"""
+import_uploaders() (
+    umask 022
+    export ANDROID_ROOT=/system ANDROID_DATA=/data
+    album=$(sed -n '3p' "$state/frame.conf")
+    /system/xbin/su 2000,2000,3003,1015 "$state/aqua-frame-manager" \
+        -recover-stock-uploaders -album "$album"
+)
+"""
+
 
 DOWNLOAD = r"""
 part_matches() {
@@ -257,13 +267,14 @@ chown 0:2000 "$stage/server.crt" "$stage/server.key"
 chmod 0640 "$stage/server.crt" "$stage/server.key"
 mv -f "$stage/server.crt" "$stage/server.key" "$state/"
 
-""" + SERVICE + r"""
+""" + SERVICE + IMPORT_UPLOADERS + r"""
 stop_manager
 start_manager || { cat "$state/manager.log" >&2; exit 1; }
 
 if [ "$mode" = persist ]; then
     persist_manager "$stage/aqua-manager.rc"
 fi
+import_uploaders
 if [ -n "$service" ]; then
     [ "$(getprop init.svc.aqua_manager)" = running ]
 else
@@ -291,7 +302,7 @@ umask 077
 state=/data/misc/aqua-manager
 binary=$state/aqua-frame-manager
 [ -x "$binary" ] && [ -x "$state/start" ] || { echo 'Install the frame manager first.' >&2; exit 1; }
-""" + SERVICE + DOWNLOAD + r"""
+""" + SERVICE + DOWNLOAD + IMPORT_UPLOADERS + r"""
 stage=$(mktemp -d "$state/.update.XXXXXXXX")
 checksum=$1
 source=$2
@@ -328,6 +339,7 @@ activation=1
 current=$(/sbin/busybox sha256sum "$binary")
 if [ "${current%% *}" = "$checksum" ]; then
     rm -rf "$cache"
+    import_uploaders
     exit 0
 fi
 cp -p "$binary" "$stage/previous"
@@ -340,6 +352,7 @@ start_manager
 rollback=0
 rm -rf "$cache"
 echo 'Started the verified frame manager update.'
+import_uploaders
 """
 
 

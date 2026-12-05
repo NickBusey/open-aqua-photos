@@ -12,6 +12,7 @@ repair=false
 vnc=false
 make_home=false
 browser_enrollment=false
+install_manager=false
 apk=
 ssh_key=
 serial=
@@ -23,7 +24,7 @@ die() { printf '%s\n' "$*" >&2; exit 1; }
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --help|-h)
-            printf '%s\n' 'Usage: deploy.sh [--check] [--serial SERIAL] [--frame-name NAME] [--management-url URL] [--apk FILE] [--repair-stock] [--vnc] [--make-home] [--ssh-key PRIVATE_KEY] [--browser-enrollment]' \
+            printf '%s\n' 'Usage: deploy.sh [--check] [--serial SERIAL] [--frame-name NAME] [--management-url URL] [--apk FILE] [--repair-stock] [--vnc] [--make-home] [--ssh-key PRIVATE_KEY] [--browser-enrollment] [--install-manager]' \
                 '--check reads the attached frame without writing to it.' \
                 '--serial selects an attached USB frame.' \
                 '--frame-name sets the frame name; --management-url sets the NetBird server.' \
@@ -32,13 +33,15 @@ while [ "$#" -gt 0 ]; do
                 '--repair-stock also installs the matching signed CloudPhotoFrame update.' \
                 "--vnc enables screen sharing and remote clicks for this computer's NetBird peer." \
                 '--make-home starts Aqua Photos at boot and disables CloudPhotoFrame.' \
-                '--ssh-key selects the client identity. The installer copies only its public key.'
+                '--ssh-key selects the client identity. The installer copies only its public key.' \
+                '--install-manager installs the web UI and API and restores uploader credits.'
             exit 0 ;;
         --check) check_only=true ;;
         --repair-stock) repair=true ;;
         --vnc) vnc=true ;;
         --make-home) make_home=true ;;
         --browser-enrollment) browser_enrollment=true ;;
+        --install-manager) install_manager=true ;;
         --serial) [ "$#" -ge 2 ] || die '--serial needs a USB serial.'; serial=$2; shift ;;
         --frame-name) [ "$#" -ge 2 ] || die '--frame-name needs a name.'; frame_name=$2; shift ;;
         --management-url) [ "$#" -ge 2 ] || die '--management-url needs a URL.'; raw_url=$2; shift ;;
@@ -141,6 +144,31 @@ if [ -z "$apk" ]; then
     if [ ! -f "$apk" ]; then python3 "$base/prepare-apk.py"; fi
 fi
 [ -f "$apk" ] || die "Signed Aqua Photos APK not found: $apk"
+if $install_manager; then
+    manager_source=$project/frame-manager
+    if [ ! -s "$manager_source/bin/aqua-frame-manager" ] ||
+        ! python3 - "$manager_source" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+source = Path(sys.argv[1])
+try:
+    release = json.loads((source / "bin/release.json").read_text())
+    version = json.loads((source / "frontend/package.json").read_text())["version"]
+    checksum = hashlib.sha256((source / "bin/aqua-frame-manager").read_bytes()).hexdigest()
+    sys.exit(0 if release["version"] == version and release["sha256"] == checksum else 1)
+except (OSError, ValueError, KeyError):
+    sys.exit(1)
+PY
+    then
+        if [ ! -x "$manager_source/frontend/node_modules/.bin/vite" ]; then
+            npm --prefix "$manager_source/frontend" ci
+        fi
+        python3 "$base/build-frame-manager.py"
+    fi
+fi
 setup_key=
 if [ -n "${AQUA_NETBIRD_SETUP_KEY_FILE:-}" ]; then
     setup_key=$(cat "$AQUA_NETBIRD_SETUP_KEY_FILE") || die 'Could not read the NetBird setup key file.'
@@ -229,6 +257,8 @@ result=$(device install --no-streaming -r -g "$apk" 2>&1) || die "Aqua Photos in
 printf '%s\n' "$result" | grep -x Success >/dev/null || die "Aqua Photos install failed: $result"
 device shell 'pm path org.openaquaphotos.frame' | grep '^package:' >/dev/null ||
     die 'The APK does not match the public Aqua Photos package.'
+{ cat "$base/device/wifi-return-permission.sh"; printf '\nenable_wifi_return_button\n'; } |
+    device shell -T /system/bin/sh -s || die 'Could not enable the Wi-Fi return button.'
 device shell -T /system/bin/sh -s <"$base/device/import-stock-photos.sh" ||
     die 'Could not import the CloudPhotoFrame photos.'
 if $make_home; then
@@ -346,8 +376,26 @@ if ! $ssh_ready; then
     die 'The frame was provisioned, but its SSH check failed. Check the TCP 2222 NetBird policy and the SSH profile.'
 fi
 
+wifi_ip=
+if $install_manager; then
+    echo 'Installing the management web app and restoring uploader credits.'
+    if device shell 'test -x /data/misc/aqua-manager/aqua-frame-manager'; then
+        manager_checksum=$(python3 -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' \
+            "$manager_source/bin/aqua-frame-manager")
+        python3 "$base/install-frame-manager.py" "$ssh_alias" --update-checksum "$manager_checksum"
+        if ! device shell 'test -f /system/etc/init/aqua-manager.rc'; then
+            python3 "$base/install-frame-manager.py" "$ssh_alias" --persist-existing
+        fi
+    else
+        python3 "$base/install-frame-manager.py" "$ssh_alias" --name "$frame_name" --persist
+    fi
+    manager_config=$HOME/.config/open-aqua-photos/$ssh_alias
+    if [ -s "$manager_config/manager-token" ] && [ -s "$manager_config/manager-ca.crt" ]; then
+        wifi_ip=$(device shell 'ip -4 addr show dev wlan0' | awk '/ inet / {split($2, address, "/"); print address[1]; exit}')
+    fi
+fi
 if [ -n "${AQUA_DEPLOY_INVENTORY:-}" ]; then
-    python3 "$base/write-ssh-profile.py" --register "$AQUA_DEPLOY_INVENTORY" "$frame_name" "$ssh_alias" "$ssh_config" "$fqdn"
+    python3 "$base/write-ssh-profile.py" --register "$AQUA_DEPLOY_INVENTORY" "$frame_name" "$ssh_alias" "$ssh_config" "$fqdn" "$wifi_ip"
 fi
 
 if $vnc; then

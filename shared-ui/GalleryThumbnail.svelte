@@ -6,8 +6,8 @@
 </script>
 
 <script lang="ts">
-  let { src, preview, frame, empty = 'No preview', onfailure }: {
-    src?: string; preview?: string; frame?: FrameRendering; empty?: string; onfailure?: () => void;
+  let { src, preview, frame, photoAspect = false, empty = 'No preview', onfailure }: {
+    src?: string; preview?: string; frame?: FrameRendering; photoAspect?: boolean; empty?: string; onfailure?: () => void;
   } = $props();
   let small = $state<'loading' | 'ready' | 'failed'>('loading');
   let large = $state<'loading' | 'ready' | 'failed'>('loading');
@@ -16,6 +16,8 @@
   let visible = $derived(small === 'ready' || large === 'ready');
   let screenWidth = $derived(frame?.screenWidth && frame?.screenHeight ? frame.screenWidth : 4);
   let screenHeight = $derived(frame?.screenWidth && frame?.screenHeight ? frame.screenHeight : 3);
+  let aspect = $derived(photoAspect && imageWidth && imageHeight
+    ? `${imageWidth} / ${imageHeight}` : `${screenWidth} / ${screenHeight}`);
   let opposite = $derived((screenWidth - screenHeight) *
     ((frame?.photoWidth || imageWidth) - (frame?.photoHeight || imageHeight)) < 0);
 
@@ -27,7 +29,7 @@
 </script>
 
 <span class="thumbnail" class:framed={Boolean(frame)} class:crop={Boolean(frame?.fill && !opposite)}
-  style:aspect-ratio={`${screenWidth} / ${screenHeight}`} aria-busy={Boolean(src && !visible && large === 'loading')}>
+  class:photo-aspect={photoAspect} style:aspect-ratio={aspect} aria-busy={Boolean(src && !visible && large === 'loading')}>
   {#if !visible}
     <span class="placeholder">{src ? large === 'failed' ? 'Thumbnail unavailable' : 'Loading…' : empty}</span>
   {/if}
@@ -49,7 +51,7 @@
   .thumbnail { position: relative; display: grid; overflow: hidden; background: #e1ebe9; }
   img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; }
   .framed { background: #000; container-type: inline-size; }
-  .framed:not(.crop) :is(.preview, .detail) { object-fit: contain; }
+  .framed:not(.crop) :is(.preview, .detail), .photo-aspect :is(.preview, .detail) { object-fit: contain; }
   .backdrop {
     opacity: 1;
     transform: scale(1.24);

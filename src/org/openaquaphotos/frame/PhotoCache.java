@@ -28,12 +28,6 @@ final class PhotoCache {
         }
     }
 
-    Bitmap find(File file) {
-        Entry entry = images.get(file);
-        return entry != null && entry.matches(file.lastModified(), file.length())
-                ? entry.bitmap : null;
-    }
-
     Bitmap load(File file) {
         long modified = file.lastModified();
         long size = file.length();

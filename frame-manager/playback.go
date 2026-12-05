@@ -31,8 +31,9 @@ type frameRendering struct {
 }
 
 type playbackPreferences struct {
-	Current string `json:"current"`
-	Paused  bool   `json:"paused"`
+	Current  string        `json:"current"`
+	Paused   bool          `json:"paused"`
+	Settings frameSettings `json:"settings"`
 	frameRendering
 }
 
@@ -64,13 +65,23 @@ func parsePlaybackPreferences(data []byte) (playbackPreferences, error) {
 			Value int    `xml:"value,attr"`
 		} `xml:"int"`
 	}
-	var state playbackPreferences
+	state := playbackPreferences{Settings: defaultFrameSettings()}
 	if err := xml.Unmarshal(data, &document); err != nil {
 		return state, err
 	}
 	for _, entry := range document.Strings {
-		if entry.Name == "current" && filepath.IsAbs(entry.Value) {
+		if entry.Name == "weather_location" && validDisplayText(entry.Value, 100) {
+			state.Settings.WeatherLocation = entry.Value
+			continue
+		}
+		if !filepath.IsAbs(entry.Value) {
+			continue
+		}
+		switch entry.Name {
+		case "current":
 			state.Current = entry.Value
+		case "folder":
+			state.Settings.Folder = entry.Value
 		}
 	}
 	for _, entry := range document.Booleans {
@@ -79,10 +90,25 @@ func parsePlaybackPreferences(data []byte) (playbackPreferences, error) {
 			state.Paused = entry.Value
 		case "fill":
 			state.Fill = entry.Value
+			if entry.Value {
+				state.Settings.Display = "fill"
+			}
+		case "fade":
+			if entry.Value {
+				state.Settings.Transition = "fade"
+			}
+		case "show_clock":
+			state.Settings.ShowClock = entry.Value
+		case "show_info":
+			state.Settings.ShowInfo = entry.Value
+		case "show_daily_forecast":
+			state.Settings.ShowDailyForecast = entry.Value
+		case "show_hourly_forecast":
+			state.Settings.ShowHourlyForecast = entry.Value
 		}
 	}
 	for _, entry := range document.Integers {
-		if entry.Value <= 0 {
+		if entry.Value < 0 {
 			continue
 		}
 		switch entry.Name {
@@ -94,6 +120,22 @@ func parsePlaybackPreferences(data []byte) (playbackPreferences, error) {
 			state.PhotoWidth = entry.Value
 		case "photo_height":
 			state.PhotoHeight = entry.Value
+		case "seconds":
+			if entry.Value > 0 {
+				state.Settings.Seconds = entry.Value
+			}
+		case "album_order":
+			modes := [...]string{"folder", "newest", "shuffle"}
+			if entry.Value < len(modes) {
+				state.Settings.Order = modes[entry.Value]
+			}
+		case "brightness_mode":
+			modes := [...]string{"system", "manual", "ambient"}
+			if entry.Value < len(modes) {
+				state.Settings.BrightnessMode = modes[entry.Value]
+			}
+		case "brightness_percent":
+			state.Settings.BrightnessPercent = min(100, max(8, entry.Value))
 		}
 	}
 	return state, nil

@@ -92,7 +92,7 @@ func fetchFrameMedia(ctx context.Context, frame Frame, endpoint string, query ur
 
 func (s *FrameService) assets(frontend http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/_frame/thumbnail" {
+		if r.URL.Path != "/_frame/thumbnail" && r.URL.Path != "/_frame/photo" {
 			frontend.ServeHTTP(w, r)
 			return
 		}
@@ -106,6 +106,10 @@ func (s *FrameService) assets(frontend http.Handler) http.Handler {
 			return
 		}
 		query := url.Values{"path": {r.URL.Query().Get("path")}}
+		if r.URL.Path == "/_frame/photo" {
+			serveFramePhoto(w, r, frame, query)
+			return
+		}
 		limit := int64(256 << 10)
 		if r.URL.Query().Get("size") == "preview" {
 			query.Set("size", "preview")
@@ -122,4 +126,37 @@ func (s *FrameService) assets(frontend http.Handler) http.Handler {
 		w.Header().Set("Content-Type", "image/jpeg")
 		http.ServeContent(w, r, "thumbnail.jpg", time.Time{}, bytes.NewReader(reply.body))
 	})
+}
+
+func serveFramePhoto(w http.ResponseWriter, r *http.Request, frame Frame, query url.Values) {
+	reply, err := fetchFrameAPI(r.Context(), frame, "photos/file", query, "")
+	if frame.APIFallbackURL != "" && r.Context().Err() == nil &&
+		(err != nil || (reply.StatusCode != http.StatusOK && reply.StatusCode != http.StatusNotFound)) {
+		if reply != nil {
+			reply.Body.Close()
+		}
+		frame.APIURL = frame.APIFallbackURL
+		reply, err = fetchFrameAPI(r.Context(), frame, "photos/file", query, "")
+	}
+	if err != nil {
+		http.Error(w, "Frame photo unavailable", http.StatusBadGateway)
+		return
+	}
+	defer reply.Body.Close()
+	if reply.StatusCode == http.StatusNotFound {
+		http.NotFound(w, r)
+		return
+	}
+	kind := reply.Header.Get("Content-Type")
+	if reply.StatusCode != http.StatusOK || (kind != "image/jpeg" && kind != "image/png" && kind != "image/webp") {
+		http.Error(w, "Frame photo unavailable", http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Type", kind)
+	if reply.ContentLength >= 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(reply.ContentLength, 10))
+	}
+	_, _ = io.Copy(w, reply.Body)
 }

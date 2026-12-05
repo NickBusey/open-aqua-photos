@@ -71,6 +71,7 @@ fi
 installed=$(dumpsys package "$package" |
     sed -n 's/^[[:space:]]*versionCode=\([0-9][0-9]*\).*$/\1/p' | head -n 1)
 [ "$installed" = "$version" ] || { echo 'Installed version could not be confirmed.' >&2; exit 1; }
+enable_wifi_return_button
 if $resume; then start_frame; fi
 migration_pending=false
 printf 'Verified %s version code %s.\n' "$package" "$installed"

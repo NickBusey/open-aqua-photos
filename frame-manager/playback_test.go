@@ -2,8 +2,44 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestSettingsUpdateRequiresACompleteValidDocument(t *testing.T) {
+	want := defaultFrameSettings()
+	want.ShowClock = false
+	data, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := decodeSettings(strings.NewReader(string(data)), defaultFrameSettings()); !ok || got != want {
+		t.Fatalf("decodeSettings = %+v, %t", got, ok)
+	}
+	existing := want
+	existing.ShowInfo = false
+	existing.WeatherLocation = "Boulder, Colorado"
+	existing.ShowDailyForecast = true
+	existing.ShowHourlyForecast = true
+	legacy := strings.Replace(string(data), `"showInfo":true,"weatherLocation":"","showDailyForecast":false,"showHourlyForecast":false,`, "", 1)
+	if got, ok := decodeSettings(strings.NewReader(legacy), existing); !ok || got != existing {
+		t.Fatalf("legacy settings changed the existing overlay: %+v, %t", got, ok)
+	}
+	for _, unknown := range []string{
+		strings.Replace(string(data), `"showClock":false,`, "", 1),
+		strings.Replace(string(data), `"seconds":15`, `"seconds":1`, 1),
+		strings.Replace(string(data), `"brightnessPercent":70`, `"brightnessPercent":101`, 1),
+		string(data) + "{}",
+	} {
+		if got, ok := decodeSettings(strings.NewReader(unknown), defaultFrameSettings()); ok {
+			t.Fatalf("accepted invalid update %s as %+v", unknown, got)
+		}
+	}
+}
 
 func TestPlaybackPreferencesAndControls(t *testing.T) {
 	state, err := parsePlaybackPreferences([]byte(`<map><boolean name="paused" value="true"/><string name="current">/storage/summer &amp; autumn.jpg</string></map>`))
@@ -19,6 +55,48 @@ func TestPlaybackPreferencesAndControls(t *testing.T) {
 	}
 	if b, ok := nodes.find("Play"); !ok || b.left != 920 || b.bottom != 1330 {
 		t.Fatalf("play bounds = %+v, matched %t", b, ok)
+	}
+}
+
+func TestReadsAllSlideshowSettings(t *testing.T) {
+	source := `<map>
+		<string name="folder">/storage/emulated/0/Pictures/Family</string>
+		<int name="seconds" value="60"/>
+		<int name="album_order" value="2"/>
+		<boolean name="fade" value="true"/>
+		<boolean name="fill" value="true"/>
+		<boolean name="show_clock" value="true"/>
+		<boolean name="show_info" value="false"/>
+		<boolean name="show_daily_forecast" value="true"/>
+		<boolean name="show_hourly_forecast" value="true"/>
+		<string name="weather_location">Boulder, Colorado</string>
+		<int name="brightness_mode" value="1"/>
+		<int name="brightness_percent" value="38"/>
+	</map>`
+	snapshot, err := parsePlaybackPreferences([]byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "playback.json")
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager := manager{playback: &framePlayback{stateFile: path}}
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/settings", nil)
+	response := httptest.NewRecorder()
+	manager.readSettings(response, request)
+	var got frameSettings
+	err = json.Unmarshal(response.Body.Bytes(), &got)
+	want := frameSettings{Folder: "/storage/emulated/0/Pictures/Family", Seconds: 60,
+		Order: "shuffle", Transition: "fade", Display: "fill", ShowClock: true,
+		BrightnessMode: "manual", BrightnessPercent: 38, WeatherLocation: "Boulder, Colorado",
+		ShowDailyForecast: true, ShowHourlyForecast: true}
+	if response.Code != http.StatusOK || err != nil || got != want {
+		t.Fatalf("settings status %d, response = %+v, %v", response.Code, got, err)
 	}
 }
 

@@ -1,6 +1,7 @@
 """Write the OpenSSH profile and pin the host public key read over USB."""
 
 import fcntl
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,13 @@ def quoted(path):
     return '"' + str(path).replace("%", "%%").replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def register(inventory, name, host, ssh_config, fqdn):
+def register(inventory, name, host, ssh_config, fqdn, wifi_ip=""):
+    manager = {}
+    if wifi_ip:
+        address = ipaddress.IPv4Address(wifi_ip)
+        config = Path.home()/".config"/"open-aqua-photos"/host
+        manager = dict(apiUrl=f"https://{fqdn}:8787", apiFallbackUrl=f"https://{address}:8787",
+                       apiTokenFile=str(config/"manager-token"), apiCaFile=str(config/"manager-ca.crt"))
     inventory = Path(inventory)
     with inventory.with_name(inventory.name + ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -33,9 +40,11 @@ def register(inventory, name, host, ssh_config, fqdn):
             if frame["host"] in (host, fqdn):
                 frame.pop("transport", None)
                 frame.update(host=host, sshConfig=ssh_config)
+                for key, value in manager.items():
+                    frame.setdefault(key, value)
                 break
         else:
-            frames.append(dict(name=name, host=host, sshConfig=ssh_config))
+            frames.append(dict(name=name, host=host, sshConfig=ssh_config, **manager))
         write_private(inventory, json.dumps(frames, indent=2, ensure_ascii=False) + "\n")
 
 

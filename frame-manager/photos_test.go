@@ -11,12 +11,53 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 )
+
+func TestMotionClipMovesWithItsPhoto(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.WriteFile("original.jpg", []byte("still"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	handler := (&manager{root: root}).routes(fstest.MapFS{})
+	request := func(method, url, body string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		reply := httptest.NewRecorder()
+		handler.ServeHTTP(reply, httptest.NewRequest(method, url, strings.NewReader(body)))
+		if reply.Code != want {
+			t.Fatalf("%s %s = %d, want %d: %s", method, url, reply.Code, want, reply.Body.String())
+		}
+		return reply
+	}
+	const motion = "/api/v1/photos/motion?path=original.jpg&extension=.mov"
+	const clip = "\x00\x00\x00\x10ftypqt  \x00\x00\x00\x00"
+	request("PUT", motion, "invalid", http.StatusBadRequest)
+	request("PUT", motion, clip, http.StatusCreated)
+	request("PUT", motion, clip, http.StatusConflict)
+	request("PATCH", "/api/v1/photos/file?path=original.jpg", `{"name":"renamed.jpg"}`, http.StatusNoContent)
+	request("DELETE", "/api/v1/photos/file?path=renamed.jpg", "", http.StatusNoContent)
+
+	var trash struct{ Photos []photoEntry }
+	list := request("GET", "/api/v1/photos?trash=1", "", http.StatusOK)
+	if err := json.Unmarshal(list.Body.Bytes(), &trash); err != nil || len(trash.Photos) != 1 {
+		t.Fatalf("expected one photo in trash: %s", list.Body.String())
+	}
+	request("POST", "/api/v1/photos/restore?"+url.Values{"path": {trash.Photos[0].Path}}.Encode(), "", http.StatusNoContent)
+	got, err := root.ReadFile("renamed.jpg.mov")
+	if err != nil || string(got) != clip {
+		t.Fatalf("restored motion clip = %q, %v", got, err)
+	}
+}
 
 func TestLocalAndNetBirdHostsRequireTheSamePassword(t *testing.T) {
 	root, err := os.OpenRoot(t.TempDir())
@@ -149,7 +190,14 @@ func TestPhotoLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	const file = "/api/v1/photos/file?path=nested/sample.png"
-	call("PUT", file, bytes.NewReader(photo.Bytes()), http.StatusCreated)
+	const author = "María Rivera"
+	const uploaded = "nested/sample.png"
+	attributed := file + "&uploader=" + url.QueryEscape(author)
+	call("PUT", attributed, strings.NewReader("invalid image"), http.StatusBadRequest)
+	if _, err := root.Stat(photoInfoPath(uploaded)); !os.IsNotExist(err) {
+		t.Fatalf("invalid upload created metadata: %v", err)
+	}
+	call("PUT", attributed, bytes.NewReader(photo.Bytes()), http.StatusCreated)
 	call("PUT", file, bytes.NewReader(photo.Bytes()), http.StatusConflict)
 	call("PUT", "/api/v1/photos/file?path=../outside.png", bytes.NewReader(photo.Bytes()), http.StatusBadRequest)
 	call("PATCH", file, bytes.NewBufferString(`{"name":"renamed.png"}`), http.StatusNoContent)
@@ -171,6 +219,20 @@ func TestPhotoLifecycle(t *testing.T) {
 	}
 	call("POST", "/api/v1/photos/restore?path="+album.Photos[0].Path, nil, http.StatusNoContent)
 	call("GET", renamed, nil, http.StatusOK)
+	var record struct {
+		Uploader string `json:"uploader"`
+		Size     int64  `json:"size"`
+		Modified int64  `json:"modified"`
+	}
+	data, err := root.ReadFile(photoInfoPath("nested/renamed.png"))
+	stat, statErr := root.Stat("nested/renamed.png")
+	if err != nil || statErr != nil || json.Unmarshal(data, &record) != nil ||
+		record.Uploader != author || record.Size != stat.Size() || record.Modified != stat.ModTime().Unix() {
+		t.Fatalf("uploader record after rename and restore: %s [%v, %v]", data, err, statErr)
+	}
+	if _, err := root.Stat(photoInfoPath(uploaded)); !os.IsNotExist(err) {
+		t.Fatalf("rename left the original uploader record: %v", err)
+	}
 }
 
 func TestTinyPreviewPopulatesTheNextAlbumPage(t *testing.T) {

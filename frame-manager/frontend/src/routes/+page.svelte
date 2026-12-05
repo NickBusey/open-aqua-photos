@@ -3,8 +3,9 @@
   import FrameMeasurements, { type Measurements } from '../../../../shared-ui/FrameMeasurements.svelte';
   import ManagerBuild, { type Build } from '../../../../shared-ui/ManagerBuild.svelte';
   import GalleryPagination from '../../../../shared-ui/GalleryPagination.svelte';
-  import PhotoImage from './PhotoImage.svelte';
+  import PhotoImage from '../../../../shared-ui/PhotoImage.svelte';
   import GalleryThumbnail from '../../../../shared-ui/GalleryThumbnail.svelte';
+  import FrameSettings, { type Settings } from '../../../../shared-ui/FrameSettings.svelte';
   import NowPlaying, { type Action, type Playback } from '../../../../shared-ui/NowPlaying.svelte';
 
   type Status = Measurements & { name: string; apiVersion: number; build?: Build };
@@ -29,11 +30,23 @@
   let editing = $state(false);
   let filename = $state('');
   let picker: HTMLInputElement;
+  let uploader = $state('');
 
   async function api(path: string, options?: RequestInit) {
     const response = await fetch(`/api/v1/${path}`, options);
     if (!response.ok) throw new Error((await response.text()).trim());
     return response;
+  }
+
+  async function readSettings() {
+    return await (await api('settings', { signal: AbortSignal.timeout(8000) })).json() as Settings;
+  }
+
+  async function writeSettings(settings: Settings) {
+    await api('settings', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings), signal: AbortSignal.timeout(18000)
+    });
   }
 
   async function readPlayback() {
@@ -112,21 +125,62 @@
     void run(viewTrash ? 'Loading Trash…' : 'Loading photo album…', () => loadPhotos(page, viewTrash, limit));
   }
 
+  async function openCurrentPhoto(path: string) {
+    if (busy) return;
+    if (trash) {
+      await run('Loading photo album…', () => loadPhotos(0, false));
+      if (trash) return;
+    }
+    selected = { path, name: path.split('/').at(-1) ?? path, size: 0, thumbnailUrl: '' };
+    editing = false;
+  }
+
   async function upload(files: FileList | null) {
     if (!files?.length) return;
     await run('Uploading photos…', async () => {
-      let uploaded = 0;
+      const author = uploader.trim();
+      localStorage.setItem('aqua-photo-uploader', author);
+      const uploaded = new Set<File>();
+      let animated = 0;
       const failures: string[] = [];
-      for (const [index, file] of Array.from(files).entries()) {
-        pending = `Uploading photo ${index + 1} of ${files.length}…`;
+      const batch = Array.from(files);
+      const isMotion = (file: File) => /\.(mov|mp4)$/i.test(file.name);
+      const stills = batch.filter((file) => !isMotion(file));
+      const motion = batch.filter(isMotion);
+      const stem = (name: string) => name.slice(0, name.lastIndexOf('.')).toLowerCase();
+      for (const [index, file] of stills.entries()) {
+        pending = `Uploading photo ${index + 1} of ${stills.length}…`;
         try {
-          await api(`photos/file?${new URLSearchParams({ path: file.name })}`, { method: 'PUT', body: file });
-          uploaded++;
+          const query = new URLSearchParams({ path: file.name });
+          if (author) query.set('uploader', author);
+          await api(`photos/file?${query}`, { method: 'PUT', body: file });
+          uploaded.add(file);
         } catch (cause) {
           failures.push(`${file.name}: ${cause instanceof Error ? cause.message : String(cause)}`);
         }
       }
-      message = `Uploaded ${uploaded} of ${files.length} photos.`;
+      for (const clip of motion) {
+        const matches = stills.filter((file) => stem(file.name) === stem(clip.name));
+        if (matches.length !== 1) {
+          failures.push(`${clip.name}: Select one matching still photo with the same filename.`);
+          continue;
+        }
+        if (!uploaded.has(matches[0])) {
+          failures.push(`${clip.name}: The matching photo could not be uploaded.`);
+          continue;
+        }
+        const extension = clip.name.slice(clip.name.lastIndexOf('.')).toLowerCase();
+        const query = new URLSearchParams({ path: matches[0].name, extension });
+        pending = 'Uploading motion clip…';
+        try {
+          await api(`photos/motion?${query}`, { method: 'PUT', body: clip });
+          animated++;
+        } catch (cause) {
+          failures.push(`${clip.name}: ${cause instanceof Error ? cause.message : String(cause)}`);
+        }
+      }
+      message = `Uploaded ${uploaded.size} of ${stills.length} photos.`;
+      if (motion.length) message += ` Added ${animated} of ${motion.length} motion clips.`;
       picker.value = '';
       pending = 'Loading photo album…';
       await loadPhotos(0, false);
@@ -170,6 +224,7 @@
   }
 
   onMount(() => {
+    uploader = localStorage.getItem('aqua-photo-uploader') ?? '';
     void loadStatus();
     view(0, false);
     const poll = window.setInterval(loadStatus, 5000);
@@ -189,8 +244,11 @@
 <main>
   <header>
     <div class="frame-heading">
-      <h1>{status?.name ?? 'Aqua Frame Manager'}</h1>
-      <NowPlaying read={readPlayback} control={controlPlayback} thumbnail={playerThumbnail} />
+      <div class="frame-title">
+        <h1>{status?.name ?? 'Aqua Frame Manager'}</h1>
+        <FrameSettings name={status?.name ?? 'this frame'} read={readSettings} write={writeSettings} />
+      </div>
+      <NowPlaying read={readPlayback} control={controlPlayback} thumbnail={playerThumbnail} openPhoto={openCurrentPhoto} />
     </div>
     {#if status}
       {#if status.build}<div class="build"><ManagerBuild build={status.build} /></div>{/if}
@@ -209,8 +267,9 @@
       </div>
       <div class="actions">
         <button type="button" class="secondary" disabled={busy || !albumLoaded} onclick={() => view(0, !trash)}>{trash ? 'Back to album' : 'View Trash'}</button>
+        <label class="upload-name">Uploaded by <input type="text" maxlength="80" placeholder="Your name (optional)" bind:value={uploader} disabled={busy} /></label>
         <button type="button" disabled={busy || (!albumLoaded && !error)} onclick={() => picker.click()}>Upload photos</button>
-        <input bind:this={picker} type="file" multiple accept="image/jpeg,image/png,image/webp" hidden onchange={(event) => upload(event.currentTarget.files)} />
+        <input bind:this={picker} type="file" multiple accept="image/jpeg,image/png,image/webp,.mov,.mp4" hidden onchange={(event) => upload(event.currentTarget.files)} />
       </div>
     </div>
     {#if pending || (!albumLoaded && !error)}<p role="status" class="loading">{pending || 'Loading photo album…'}</p>{/if}
@@ -250,7 +309,7 @@
         {#each photos as photo (photo.path)}
           <li>
             <button type="button" class="photo" disabled={busy} onclick={() => { selected = photo; editing = false; }}>
-              <GalleryThumbnail src={photo.thumbnailUrl} preview={photo.previewData ? `data:image/jpeg;base64,${photo.previewData}` : photo.previewUrl} />
+              <GalleryThumbnail src={photo.thumbnailUrl} photoAspect preview={photo.previewData ? `data:image/jpeg;base64,${photo.previewData}` : photo.previewUrl} />
               <span>{photo.name}</span>
             </button>
           </li>
@@ -273,6 +332,9 @@
   main { width: min(1040px, 100% - 36px); margin: 0 auto; padding: clamp(26px, 6vw, 54px) 0; }
   header { border-bottom: 1px solid #c7d9d7; padding-bottom: 24px; }
   h1 { font-size: clamp(2rem, 5vw, 3.1rem); letter-spacing: -0.04em; margin: 0 0 12px; }
+  .upload-name { display: flex; gap: 6px; align-items: center; font-size: 0.85rem; }
+  .upload-name input { width: 138px; padding: 7px; border: 1px solid #c7d9d7; border-radius: 6px; font: inherit; }
+  .frame-title { display: flex; align-items: center; gap: 12px; }
   .frame-heading { display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
   .frame-heading h1 { margin: 0; }
   h2, p { margin: 0; }
@@ -291,7 +353,7 @@
   button:disabled { cursor: wait; opacity: 0.6; }
   button:focus-visible, .button:focus-visible { outline: 2px solid #14595b; outline-offset: 3px; }
   .secondary { background: #fff; border-color: #c7d9d7; color: #14595b; }
-  .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; list-style: none; margin: 16px 0; padding: 0; }
+  .gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); align-items: start; gap: 12px; list-style: none; margin: 16px 0; padding: 0; }
   .photo { display: block; width: 100%; padding: 0; border: 1px solid #d1dfde; border-radius: 10px; background: white; color: #142d31; overflow: hidden; text-align: left; }
   .photo span { display: block; font-size: 0.78rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 8px; }
   .detail { margin-top: 14px; background: #fff; border: 1px solid #d1dfde; border-radius: 10px; padding: 14px; overflow-wrap: anywhere; }

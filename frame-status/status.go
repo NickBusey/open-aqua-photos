@@ -24,6 +24,9 @@ type FrameService struct {
 	managerJobs   map[string]managerJob
 	managerBuilds map[string]*managerBuild
 	playbackURLs  sync.Map
+	settingsURLs  sync.Map
+	uploadMu      sync.Mutex
+	uploads       map[string]uploadSelection
 	thumbnails    *frameThumbnailCache
 }
 

@@ -5,7 +5,10 @@
   import ManagerBuild, { type Build, type Release } from '../../../../shared-ui/ManagerBuild.svelte';
   import NowPlaying, { type Action, type Playback } from '../../../../shared-ui/NowPlaying.svelte';
   import FrameAlbum from './FrameAlbum.svelte';
+  import FramePhotoViewer from './FramePhotoViewer.svelte';
+  import FrameSettings, { type Settings } from '../../../../shared-ui/FrameSettings.svelte';
   import USBSetup from './USBSetup.svelte';
+  import PhotoUpload from './PhotoUpload.svelte';
 
   type Frame = { name: string; host: string; apiUrl?: string };
   type FrameStatus = Measurements & {
@@ -27,6 +30,8 @@
   let selectedFrame = $derived(frames.find((frame) => frame.host === selectedHost));
   let detailHeading = $state<HTMLHeadingElement>();
   let openingVNC = $state('');
+  let fullPhoto = $state('');
+  let albumVersions = $state<Record<string, number>>({});
   let updates = $derived(frames.filter((frame) => frame.status?.update && !frame.error && !frame.updating));
 
   function updateAll() {
@@ -209,6 +214,9 @@
       {#if !selectedFrame && updates.length}
         <button type="button" class="secondary update-all" onclick={updateAll}>Update all</button>
       {/if}
+      <PhotoUpload {frames} initialHost={selectedHost} uploaded={(host) => {
+        albumVersions[host] = (albumVersions[host] ?? 0) + 1;
+      }} />
       <USBSetup />
     </div>
   </header>
@@ -231,6 +239,7 @@
           {#if frame.apiUrl}
             <div class="player">
               <NowPlaying read={() => readPlayback(frame.host)} control={(action) => controlPlayback(frame.host, action)}
+                openPhoto={(path) => { fullPhoto = path; }}
                 thumbnail={(path, preview) => playerThumbnail(frame.host, path, preview)} />
             </div>
           {/if}
@@ -253,6 +262,17 @@
             </button>
             {#if frame.apiUrl}
               <button type="button" class="secondary" onclick={() => openManager(frame.status?.managerUrl ?? frame.apiUrl!)}>Open manager</button>
+              {#key frame.host}
+                <FrameSettings name={frame.name}
+                  read={async () => {
+                    const { Call } = await import('@wailsio/runtime');
+                    return await Call.ByName('main.FrameService.Settings', frame.host) as Settings;
+                  }}
+                  write={async (settings) => {
+                    const { Call } = await import('@wailsio/runtime');
+                    await Call.ByName('main.FrameService.UpdateSettings', frame.host, settings);
+                  }} />
+              {/key}
             {/if}
           </div>
         </div>
@@ -275,9 +295,15 @@
           <FrameMeasurements status={frame.status} updatedAt={frame.updatedAt} {now} stale={Boolean(frame.error)} />
         {/if}
         {#if frame.apiUrl}
-          <FrameAlbum host={frame.host} name={frame.name} updatedAt={frame.updatedAt} />
+          {#key albumVersions[frame.host]}
+            <FrameAlbum host={frame.host} name={frame.name} updatedAt={frame.updatedAt} openPhoto={(path) => { fullPhoto = path; }} />
+          {/key}
         {/if}
       </article>
+      {#if fullPhoto}
+        <FramePhotoViewer host={frame.host} path={fullPhoto} name={fullPhoto.split('/').at(-1) ?? fullPhoto}
+          close={() => { fullPhoto = ''; }} />
+      {/if}
     {/key}
   {:else if frames.length}
     <ul class="frame-grid" aria-label="Photo frames">

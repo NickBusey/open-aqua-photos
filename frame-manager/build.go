@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-var releaseVersion = "0.1.2"
+var releaseVersion = "0.1.9"
 var releaseBuiltAt string
 
 type buildDetails struct {

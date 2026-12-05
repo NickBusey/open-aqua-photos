@@ -5,11 +5,16 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
 )
+
+var vncPasswordPattern = regexp.MustCompile(`^[A-Za-z0-9]{8}$`)
 
 // OpenVNC opens the frame in an external VNC viewer over its configured NetBird host.
 func (s *FrameService) OpenVNC(ctx context.Context, host string) error {
@@ -41,6 +46,11 @@ func (s *FrameService) OpenVNC(ctx context.Context, host string) error {
 	var viewer *exec.Cmd
 	switch runtime.GOOS {
 	case "darwin":
+		if password := savedVNCPassword(hostname); password != "" {
+			if handled, err := openScreenSharingWithPassword(target, password); handled {
+				return err
+			}
+		}
 		viewer = exec.CommandContext(ctx, "/usr/bin/open", "-a", "Screen Sharing", target.String())
 	case "linux":
 		viewer = exec.CommandContext(ctx, "xdg-open", target.String())
@@ -51,4 +61,29 @@ func (s *FrameService) OpenVNC(ctx context.Context, host string) error {
 		return fmt.Errorf("open the VNC viewer for %s: %w %s", frame.Name, err, strings.TrimSpace(string(output)))
 	}
 	return nil
+}
+
+func savedVNCPassword(host string) string {
+	if !validHost.MatchString(host) {
+		return ""
+	}
+	state := os.Getenv("XDG_STATE_HOME")
+	if state == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		state = filepath.Join(home, ".local", "state")
+	}
+	path := filepath.Join(state, "open-aqua-photos", strings.ToLower(host), "vnc-password")
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 16 {
+		return ""
+	}
+	data, err := os.ReadFile(path)
+	password := strings.TrimSpace(string(data))
+	if err == nil && vncPasswordPattern.MatchString(password) {
+		return password
+	}
+	return ""
 }

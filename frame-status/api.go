@@ -135,7 +135,10 @@ func requestFrameAPI(ctx context.Context, frame Frame, method, endpoint string, 
 	if endpoint == "photos/thumbnail" {
 		client.Timeout = 25 * time.Second
 	}
-	if method == http.MethodPost {
+	if endpoint == "photos/file" || endpoint == "photos/motion" {
+		client.Timeout = 2 * time.Minute
+	}
+	if method == http.MethodPost || (method == http.MethodPut && endpoint == "settings") {
 		client.Timeout = 26 * time.Second
 	}
 	target := base.JoinPath("api/v1", endpoint)
@@ -146,7 +149,11 @@ func requestFrameAPI(ctx context.Context, frame Frame, method, endpoint string, 
 	}
 	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(secret)))
 	if body != nil {
-		request.Header.Set("Content-Type", "application/json")
+		contentType := "application/json"
+		if method == http.MethodPut && (endpoint == "photos/file" || endpoint == "photos/motion") {
+			contentType = "application/octet-stream"
+		}
+		request.Header.Set("Content-Type", contentType)
 	}
 	if etag != "" {
 		request.Header.Set("If-None-Match", etag)

@@ -15,7 +15,7 @@ import java.util.Locale;
 import java.util.Set;
 
 final class PhotoLibrary {
-    private static final int MAX_DIMENSION = 2560;
+    static final int MAX_DIMENSION = 2560;
     private static final Comparator<File> BY_NAME =
             Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER)
                     .thenComparing(File::getName);
@@ -60,6 +60,10 @@ final class PhotoLibrary {
     }
 
     static Bitmap read(File photo) {
+        return read(photo, MAX_DIMENSION);
+    }
+
+    static Bitmap read(File photo, int maxDimension) {
         BitmapFactory.Options info = new BitmapFactory.Options();
         info.inJustDecodeBounds = true;
         String path = photo.getAbsolutePath();
@@ -69,7 +73,7 @@ final class PhotoLibrary {
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inSampleSize = 1;
         int length = Math.max(info.outWidth, info.outHeight);
-        while (length / options.inSampleSize > MAX_DIMENSION) options.inSampleSize *= 2;
+        while (length / options.inSampleSize > maxDimension) options.inSampleSize *= 2;
         Bitmap image = BitmapFactory.decodeFile(path, options);
         if (image == null) return null;
 
@@ -106,5 +110,23 @@ final class PhotoLibrary {
             default: break;
         }
         return matrix;
+    }
+
+    static int quarterTurn(File photo) {
+        try {
+            ExifInterface exif = new ExifInterface(photo.getAbsolutePath());
+            switch (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                case ExifInterface.ORIENTATION_TRANSPOSE:
+                case ExifInterface.ORIENTATION_ROTATE_90:
+                    return 90;
+                case ExifInterface.ORIENTATION_TRANSVERSE:
+                case ExifInterface.ORIENTATION_ROTATE_270:
+                    return -90;
+                default:
+                    return 0;
+            }
+        } catch (IOException | RuntimeException ignored) {
+            return 0;
+        }
     }
 }
