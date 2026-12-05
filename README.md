@@ -1,0 +1,52 @@
+# Open Aqua Photos
+
+A local photo slideshow for the Dragon Touch Modern 10 Aqua. It runs on Android 7.1 and reads JPEG, PNG, and WebP images from a folder on the frame. No account is required.
+
+## Use the slideshow
+
+Grant access to photos on first launch. The default folder is `/sdcard/Pictures/AquaFrame`. Copy photos into that folder over USB, or use **Choose folder** to select an album already on the frame. Mounted removable volumes with a standard Android volume ID appear in the folder picker. You can also enter a full path.
+
+Tap a photo to show the controls, or swipe to move between photos. **Settings** changes the display time, chooses whether images fit or fill the screen, and selects an album. The app remembers the folder, settings, and last photo. It rescans the selected folder while open.
+
+The build installs as a separate app for USB testing. Its Android Home entry is disabled by default. On a frame where the vendor app is already the default Home app, the Home button returns to the vendor app.
+
+## Build and install over USB
+
+The build requires JDK 17, an Android SDK platform JAR (tested with Android 34), and Android SDK Build-Tools (tested with 36.0.0). Set these environment variables before running `./build.sh`.
+
+| Variable | Value |
+| --- | --- |
+| `JAVA_HOME` | Path to the JDK |
+| `ANDROID_JAR` | Path to the Android SDK platform's `android.jar` |
+| `ANDROID_BUILD_TOOLS` | Path to the SDK build-tools directory |
+| `AQUA_KEYSTORE` | Path to a keystore containing the `aqua-photos` signing alias |
+| `AQUA_KEY_PASS_FILE` | Path to a private file containing the keystore password |
+
+Generate a signing key once if you do not already have one. Run these commands from the project root after setting `JAVA_HOME` and the two Android SDK variables.
+
+```sh
+umask 077
+mkdir -p "$HOME/.local/share/open-aqua-photos"
+export AQUA_KEYSTORE="$HOME/.local/share/open-aqua-photos/signing.p12"
+export AQUA_KEY_PASS_FILE="$HOME/.local/share/open-aqua-photos/password"
+if [ ! -e "$AQUA_KEYSTORE" ]; then
+  [ -e "$AQUA_KEY_PASS_FILE" ] || openssl rand -hex 32 > "$AQUA_KEY_PASS_FILE"
+  "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$AQUA_KEYSTORE" \
+    -storetype PKCS12 -storepass:file "$AQUA_KEY_PASS_FILE" \
+    -alias aqua-photos -keyalg RSA -keysize 2048 -validity 9125 -dname 'CN=Open Aqua Photos'
+fi
+./build.sh
+```
+
+The build writes `build/aqua-photos.apk`. Store the signing key and password separately from the project and reuse the key for updates.
+
+On a Mac with ADB on its path and just the test frame connected by USB, run:
+
+```sh
+adb -d install -r build/aqua-photos.apk
+adb -d shell am start -n org.openaquaphotos.frame/.FrameActivity
+adb -d shell mkdir -p /sdcard/Pictures/AquaFrame
+adb -d push /path/to/photos/. /sdcard/Pictures/AquaFrame/
+```
+
+See the [development and rollout plan](PLAN.md) and the [frame provisioning instructions](provisioning/README.md).

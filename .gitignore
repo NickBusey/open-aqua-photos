@@ -1,0 +1,8 @@
+/build/
+/provisioning/payload/*
+!/provisioning/payload/vendor-SHA256SUMS
+*.apk
+*.jks
+*.keystore
+*.p12
+.DS_Store

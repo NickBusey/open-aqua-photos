@@ -1,0 +1,33 @@
+#!/system/bin/sh
+set -eu
+
+# NetBird starts this helper only after authorizing the Android shell account.
+export PATH=/system/bin:/system/xbin
+case "${0##*/}" in
+    login)
+        # NetBird invokes login -f shell -h <peer address> -p.
+        [ "$#" -eq 5 ] && [ "$1" = -f ] && [ "$2" = shell ] &&
+            [ "$3" = -h ] && [ "$5" = -p ] || exit 2
+        exec /system/xbin/su 2000 /system/bin/sh -l
+        ;;
+    su)
+        if [ "$#" -eq 1 ] && [ "$1" = --help ]; then
+            printf '%s\n' 'su [-] [--pty] shell [-c command]'
+            exit 0
+        fi
+        if [ "${1:-}" = - ]; then shift; fi
+        # NetBird allocates the PTY before invoking this helper.
+        if [ "${1:-}" = --pty ]; then shift; fi
+        [ "${1:-}" = shell ] || exit 2
+        shift
+        case "$#" in
+            0) exec /system/xbin/su 2000 /system/bin/sh -l ;;
+            2)
+                [ "$1" = -c ] || exit 2
+                exec /system/xbin/su 2000 /system/bin/sh -c "$2"
+                ;;
+            *) exit 2 ;;
+        esac
+        ;;
+    *) exit 2 ;;
+esac

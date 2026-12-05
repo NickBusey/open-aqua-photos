@@ -1,0 +1,50 @@
+#!/system/bin/sh
+set -eu
+umask 077
+cd /data/misc/aqua-netbird
+export HOME="$PWD" TMPDIR="$PWD" NB_STATE_DIR="$PWD"
+IFS= read -r frame_name <frame-name
+IFS= read -r management_url <management-url
+export USER=root
+export PATH="$PWD/ssh-bin:/system/bin:/system/xbin"
+export SSL_CERT_DIR=/system/etc/security/cacerts
+export NB_USE_NETSTACK_MODE=true NB_NETSTACK_SKIP_PROXY=true
+
+upstream=$(getprop net.dns1)
+while [ -z "$upstream" ]; do
+    sleep 2
+    upstream=$(getprop net.dns1)
+done
+
+./dnsloop "$upstream" >dnsloop.log 2>&1 &
+dns_pid=$!
+client_pid=
+cleanup() {
+    if [ -n "$client_pid" ]; then
+        kill "$client_pid" 2>/dev/null || true
+    fi
+    kill "$dns_pid" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 143' TERM INT HUP
+for _ in 1 2 3 4 5; do
+    if grep -q 'Loopback DNS is ready' dnsloop.log; then
+        break
+    fi
+    sleep 1
+done
+if ! grep -q 'Loopback DNS is ready' dnsloop.log; then
+    cat dnsloop.log >&2
+    exit 1
+fi
+
+set --
+if [ -s setup-key ]; then
+    set -- --setup-key-file "$PWD/setup-key"
+fi
+./netbird up "$@" --foreground-mode --config "$PWD/default.json" --log-file console --log-level warn \
+    --management-url "$management_url" --hostname "$frame_name" --no-browser \
+    --allow-server-ssh --enable-ssh-root=false --disable-ssh-auth=false \
+    --disable-dns --disable-client-routes --disable-server-routes --network-monitor=false &
+client_pid=$!
+wait "$client_pid"
