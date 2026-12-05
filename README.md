@@ -6,9 +6,21 @@ A local photo slideshow for the Dragon Touch Modern 10 Aqua. It runs on Android 
 
 Grant access to photos on first launch. The default folder is `/sdcard/Pictures/AquaFrame`. Copy photos into that folder over USB, or use **Choose folder** to select an album already on the frame. Mounted removable volumes with a standard Android volume ID appear in the folder picker. You can also enter a full path.
 
-Tap a photo to show the controls, or swipe to move between photos. **Settings** changes the display time, chooses whether images fit or fill the screen, and selects an album. The app remembers the folder, settings, and last photo. It rescans the selected folder while open.
+Tap a photo to show the controls, or swipe to move between photos. In **Settings** you can:
+
+- Play in folder order, newest file first, or shuffle. Shuffle keeps the same sequence when the app rescans, so **Previous** returns to the preceding photo.
+- Set the time per photo from 5 seconds to 24 hours and choose an instant cut or a fade.
+- Fit the entire photo or fill the screen.
+- Show the local date and time over the slideshow.
+- Keep system brightness, choose a manual level, or use the ambient-light sensor when Android exposes one. Brightness applies while Aqua Photos is open.
+
+The app remembers the folder, settings, and last photo. It rescans the selected folder while open.
 
 The build installs as a separate app for USB testing. Its Android Home entry is disabled by default. On a frame where the vendor app is already the default Home app, the Home button returns to the vendor app.
+
+## Set up and check frames
+
+Use the [desktop dashboard](frame-status/README.md) to provision frames over USB, check uptime, and open an SSH terminal.
 
 ## Build and install over USB
 

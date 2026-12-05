@@ -6,9 +6,15 @@ export HOME="$PWD" TMPDIR="$PWD" NB_STATE_DIR="$PWD"
 IFS= read -r frame_name <frame-name
 IFS= read -r management_url <management-url
 export USER=root
-export PATH="$PWD/ssh-bin:/system/bin:/system/xbin"
+export PATH=/system/bin:/system/xbin
 export SSL_CERT_DIR=/system/etc/security/cacerts
-export NB_USE_NETSTACK_MODE=true NB_NETSTACK_SKIP_PROXY=true
+if [ -f native-tun ]; then
+    mkdir -p /dev/net
+    if [ ! -e /dev/net/tun ]; then ln -s /dev/tun /dev/net/tun; fi
+    export NB_USE_NETSTACK_MODE=false NB_WG_KERNEL_DISABLED=true NB_SKIP_SOCKET_MARK=true
+else
+    export NB_USE_NETSTACK_MODE=true NB_NETSTACK_SKIP_PROXY=true
+fi
 
 upstream=$(getprop net.dns1)
 while [ -z "$upstream" ]; do
@@ -44,7 +50,7 @@ if [ -s setup-key ]; then
 fi
 ./netbird up "$@" --foreground-mode --config "$PWD/default.json" --log-file console --log-level warn \
     --management-url "$management_url" --hostname "$frame_name" --no-browser \
-    --allow-server-ssh --enable-ssh-root=false --disable-ssh-auth=false \
+    --allow-server-ssh=false \
     --disable-dns --disable-client-routes --disable-server-routes --network-monitor=false &
 client_pid=$!
 wait "$client_pid"

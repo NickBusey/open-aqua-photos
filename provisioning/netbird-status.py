@@ -36,6 +36,9 @@ def main():
         if not management["connected"] or management_url(management["url"]) != value:
             raise ValueError("Connect the computer's NetBird client to the same management URL.")
         return
+    if command == "local-ip":
+        print(ipaddress.IPv4Interface(status["netbirdIp"]).ip)
+        return
 
     peers = status["peers"].get("details") or []
     matches = []

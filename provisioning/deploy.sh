@@ -9,20 +9,37 @@ state=/data/misc/aqua-netbird
 stage=$state/staging
 check_only=false
 repair=false
+vnc=false
+make_home=false
 apk=
+ssh_key=
+serial=
+frame_name=
+raw_url=${AQUA_MANAGEMENT_URL:-}
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --help|-h)
-            printf '%s\n' 'Usage: deploy.sh [--check] [--apk FILE] [--repair-stock]' \
+            printf '%s\n' 'Usage: deploy.sh [--check] [--serial SERIAL] [--frame-name NAME] [--management-url URL] [--apk FILE] [--repair-stock] [--vnc] [--make-home] [--ssh-key PRIVATE_KEY]' \
                 '--check reads the attached frame without writing to it.' \
+                '--serial selects an attached USB frame.' \
+                '--frame-name sets the frame name; --management-url sets the NetBird server.' \
                 '--apk selects a signed Aqua Photos APK instead of build/aqua-photos.apk.' \
-                '--repair-stock also installs the matching signed CloudPhotoFrame update.'
+                '--repair-stock also installs the matching signed CloudPhotoFrame update.' \
+                "--vnc enables screen sharing and remote clicks for this computer's NetBird peer." \
+                '--make-home starts Aqua Photos at boot and disables CloudPhotoFrame.' \
+                '--ssh-key selects the client identity. The installer copies only its public key.'
             exit 0 ;;
         --check) check_only=true ;;
         --repair-stock) repair=true ;;
+        --vnc) vnc=true ;;
+        --make-home) make_home=true ;;
+        --serial) [ "$#" -ge 2 ] || die '--serial needs a USB serial.'; serial=$2; shift ;;
+        --frame-name) [ "$#" -ge 2 ] || die '--frame-name needs a name.'; frame_name=$2; shift ;;
+        --management-url) [ "$#" -ge 2 ] || die '--management-url needs a URL.'; raw_url=$2; shift ;;
+        --ssh-key) [ "$#" -ge 2 ] || die '--ssh-key needs a private key path.'; ssh_key=$2; shift ;;
         --apk) [ "$#" -ge 2 ] || die '--apk needs a path.'; apk=$2; shift ;;
         *) die 'Use --help for usage.' ;;
     esac
@@ -38,12 +55,22 @@ adb() {
         "$adb_bin" "$@"
     fi
 }
-serial=$(adb -d get-serialno) || die 'Connect one powered Aqua using a data-capable USB cable.'
+if [ -z "$serial" ]; then
+    serial=$(adb -d get-serialno) || die 'Connect one powered Aqua using a data-capable USB cable.'
+fi
 [[ "$serial" =~ ^[[:alnum:]_.-]+$ ]] || die 'Unexpected ADB serial number.'
 device() { adb -s "$serial" "$@"; }
+[[ "$(device get-devpath)" == usb:* ]] || die "ADB device $serial is not attached over USB."
+start_photos() {
+    if $make_home; then
+        device shell input keyevent KEYCODE_HOME
+    else
+        device shell am start -n org.openaquaphotos.frame/.FrameActivity
+    fi
+}
 
 [ "$(device shell id -u)" = 0 ] ||
-    die 'Root ADB is required. On the matching engineering build, run adb -d root and retry.'
+    die "Root ADB is required. On the matching engineering build, run adb -s $serial root and retry."
 [ "$(device shell getprop ro.hardware)" = sun50iw3p1 ] &&
     [ "$(device shell getprop ro.build.version.sdk)" = 25 ] &&
     [ "$(device shell getprop ro.product.cpu.abi)" = arm64-v8a ] ||
@@ -55,26 +82,30 @@ case "${model//_/ }" in
 esac
 [ "$(device shell getenforce)" = Permissive ] ||
     die 'The verified startup service requires the stock permissive engineering build.'
-device shell 'test -x /system/xbin/su && test -x /system/bin/logwrapper' ||
-    die 'This firmware lacks the expected su or logwrapper binary.'
+device shell 'test -x /system/xbin/su && test -x /system/bin/logwrapper && test -c /dev/tun' ||
+    die 'This firmware lacks the expected su, logwrapper, or native TUN support.'
 printf 'Found %s (%s).\n' "$model" "$serial"
 if $check_only; then exit 0; fi
 
-command -v python3 >/dev/null || die 'Install Python 3 and retry.'
+for tool in python3 ssh ssh-keygen; do
+    command -v "$tool" >/dev/null || die "Required command is missing ($tool)."
+done
 netbird_bin=${AQUA_NETBIRD:-netbird}
 command -v "$netbird_bin" >/dev/null ||
     die 'Install the NetBird client on this computer and connect it to your network.'
 netbird_status() {
     "$netbird_bin" status --json | python3 "$base/netbird-status.py" "$@"
 }
-raw_url=${AQUA_MANAGEMENT_URL:-}
 if [ -z "$raw_url" ]; then
     read -r -p 'NetBird HTTPS management URL (for example https://netbird.example.org): ' raw_url </dev/tty
 fi
 management_url=$(python3 "$base/netbird-status.py" url "$raw_url")
 netbird_status network "$management_url"
+admin_ip=$(netbird_status local-ip _)
 
-read -r -p 'Frame name (for example aqua-living-room): ' frame_name </dev/tty
+if [ -z "$frame_name" ]; then
+    read -r -p 'Frame name (for example aqua-living-room): ' frame_name </dev/tty
+fi
 [[ "$frame_name" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] ||
     die 'Use 1 to 63 lowercase letters, digits, or hyphens, with a letter or digit at each end.'
 
@@ -96,13 +127,12 @@ if [ -z "$apk" ]; then
     if [ ! -f "$apk" ]; then "$project/build.sh"; fi
 fi
 [ -f "$apk" ] || die "Signed Aqua Photos APK not found: $apk"
-if [ ! -e "$payload/netbird-linux-arm64.tgz" ] || [ ! -e "$payload/dnsloop" ]; then
-    "$base/prepare-payload.sh"
-fi
 if $repair; then
     device shell 'pm path com.idwell.cloudframe' | grep '^package:' >/dev/null ||
         die 'The factory CloudPhotoFrame package is missing.'
     "$base/prepare-payload.sh" --repair-stock
+else
+    "$base/prepare-payload.sh"
 fi
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/aqua-deploy.XXXXXXXX")
@@ -140,6 +170,24 @@ if digest.hexdigest() != "e5d5fd19c1ae05d1028b25759abd607754ea0f55377971f80ab9ac
 PY
 tar -xf "$payload/netbird-linux-arm64.tgz" -O netbird >"$tmp/netbird"
 
+ssh_alias=$frame_name
+case "$frame_name" in
+    aqua-frame-?*) ssh_alias=aqua-${frame_name#aqua-frame-} ;;
+esac
+mkdir -p "$HOME/.ssh"
+ssh_config=$HOME/.ssh/$ssh_alias.conf
+known_hosts=$HOME/.ssh/$ssh_alias-known-hosts
+if [ -z "$ssh_key" ]; then
+    ssh_key=$HOME/.ssh/$ssh_alias-ed25519
+    if [ ! -e "$ssh_key" ]; then
+        ssh-keygen -q -t ed25519 -N '' -C "$ssh_alias" -f "$ssh_key"
+    fi
+fi
+[ -f "$ssh_key" ] || die 'The selected SSH private key file does not exist.'
+ssh_key=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$ssh_key")
+ssh-keygen -y -f "$ssh_key" >"$tmp/authorized-key"
+printf '%s\n' "$admin_ip" >"$tmp/admin-ip"
+
 if $repair; then
     installed=false
     for variant in YHK AW RK; do
@@ -162,7 +210,10 @@ result=$(device install --no-streaming -r -g "$apk" 2>&1) || die "Aqua Photos in
 printf '%s\n' "$result" | grep -x Success >/dev/null || die "Aqua Photos install failed: $result"
 device shell 'pm path org.openaquaphotos.frame' | grep '^package:' >/dev/null ||
     die 'The APK does not match the public Aqua Photos package.'
-device shell am start -n org.openaquaphotos.frame/.FrameActivity
+if $make_home; then
+    device shell -T /system/bin/sh -s <"$base/device/make-home.sh"
+fi
+start_photos
 
 if [ -z "$existing" ]; then
     printf '%s\n' "$frame_name" >"$tmp/frame-name"
@@ -173,8 +224,9 @@ if [ -z "$existing" ]; then
 fi
 device shell "set -e; umask 077; if [ ! -d '$stage' ]; then mkdir -m 0700 '$stage'; fi"
 device push "$tmp/netbird" "$payload/dnsloop" \
-    "$base/device/android-ssh-launch" "$base/device/aqua-netbird-start" \
-    "$base/device/aqua-netbird.rc" "$base/device/passwd" \
+    "$payload/aqua-key-sshd" "$tmp/authorized-key" "$tmp/admin-ip" \
+    "$base/device/aqua-netbird-start" "$base/device/aqua-netbird.rc" \
+    "$base/device/aqua-key-ssh-start" "$base/device/aqua-key-ssh.rc" \
     "$base/device/install-data.sh" "$base/device/install-system.sh" "$stage/"
 device shell "/system/bin/sh '$stage/install-data.sh'"
 
@@ -228,7 +280,35 @@ done
     die 'Android has not restored the read-only system mount.'
 device shell "rm -f '$state/setup-key' '$state/setup-key.tmp'"
 key_staged=false
-device shell am start -n org.openaquaphotos.frame/.FrameActivity
+start_photos
 read -r fqdn ip <<<"$peer"
 printf '\n%s is online at %s. Aqua Photos and NetBird startup are installed.\n' "$fqdn" "$ip"
-printf 'After applying the SSH policy and doing a USB-free power cycle, verify with:\n  netbird ssh shell@%s '\''id; su 0 id'\''\n' "$fqdn"
+[[ "$fqdn" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || die 'Unexpected NetBird DNS name.'
+device shell 'cat /data/misc/aqua-key-ssh/host-key.pub' >"$tmp/host-key.pub"
+ssh-keygen -l -f "$tmp/host-key.pub" >/dev/null
+python3 "$base/write-ssh-profile.py" "$ssh_alias" "$fqdn" "$ssh_key" "$tmp/host-key.pub" "$ssh_config" "$known_hosts"
+
+printf '\nSSH profile saved to %s.\n' "$ssh_config"
+ssh_ready=false
+for ((attempt=0; attempt<5; attempt++)); do
+    if uptime=$(ssh -F "$ssh_config" -o BatchMode=yes -o ConnectTimeout=4 "$ssh_alias" 'cat /proc/uptime' 2>"$tmp/ssh-error"); then
+        printf 'Frame uptime in seconds: %s\n' "${uptime%% *}"
+        ssh_ready=true
+        break
+    fi
+    if grep -Eq 'Permission denied|Host key verification failed' "$tmp/ssh-error"; then break; fi
+    sleep 2
+done
+if ! $ssh_ready; then
+    cat "$tmp/ssh-error" >&2
+    die 'The frame was provisioned, but its SSH check failed. Check the TCP 2222 NetBird policy and the SSH profile.'
+fi
+
+if [ -n "${AQUA_DEPLOY_INVENTORY:-}" ]; then
+    python3 "$base/write-ssh-profile.py" --register "$AQUA_DEPLOY_INVENTORY" "$frame_name" "$ssh_alias" "$ssh_config" "$fqdn"
+fi
+
+if $vnc; then
+    bash "$base/enable-vnc.sh" "$serial"
+    start_photos
+fi

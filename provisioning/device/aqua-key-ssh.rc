@@ -1,0 +1,9 @@
+service aqua_key_ssh /system/bin/logwrapper /system/bin/sh /system/bin/aqua-key-ssh-start
+    class late_start
+    user root
+    group root inet
+    seclabel u:r:su:s0
+    disabled
+
+on property:sys.boot_completed=1
+    start aqua_key_ssh

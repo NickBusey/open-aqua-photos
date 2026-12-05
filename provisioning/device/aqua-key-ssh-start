@@ -1,0 +1,22 @@
+#!/system/bin/sh
+set -eu
+umask 077
+cd /data/misc/aqua-key-ssh
+iface=wt0
+address=
+while [ -z "$address" ]; do
+    address=$(ip -4 addr show dev "$iface" 2>/dev/null |
+        while read -r family cidr _; do
+            if [ "$family" = inet ]; then
+                printf '%s\n' "${cidr%/*}"
+                break
+            fi
+        done)
+    if [ -z "$address" ]; then sleep 2; fi
+done
+IFS= read -r admin <admin-ip
+if ! ip -4 route get "$admin" | grep -q "dev $iface "; then
+    ip -4 rule add pref 10411 to "$admin/32" lookup main
+fi
+ip -4 route get "$admin" | grep -q "dev $iface "
+exec ./aqua-key-sshd -listen "$address:2222" -interface "$iface"

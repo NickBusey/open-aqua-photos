@@ -1,0 +1,6 @@
+/frames.json
+/frames.json.lock
+/frontend/.svelte-kit/
+/frontend/dist/
+/frontend/node_modules/
+/bin/

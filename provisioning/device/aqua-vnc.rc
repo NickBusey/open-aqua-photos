@@ -1,0 +1,10 @@
+service aqua_vnc /system/bin/logwrapper /system/bin/sh /system/bin/aqua-vnc-start
+    class late_start
+    user root
+    group root inet
+    seclabel u:r:su:s0
+    disabled
+    oneshot
+
+on property:sys.boot_completed=1
+    start aqua_vnc

@@ -1,0 +1,4 @@
+[
+  { "name": "Living room", "host": "aqua-living-room", "sshConfig": "~/.ssh/aqua-living-room.conf" },
+  { "name": "Kitchen", "host": "aqua-kitchen", "sshConfig": "~/.ssh/aqua-kitchen.conf" }
+]

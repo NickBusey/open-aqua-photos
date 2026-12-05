@@ -14,11 +14,10 @@ install_file() {
     mv -f "$target.aqua-tmp" "$target"
 }
 
-if [ -e /system/etc/passwd ] || [ -L /system/etc/passwd ]; then
-    cmp passwd /system/etc/passwd || { echo 'The frame already has a different passwd file.' >&2; exit 1; }
-fi
 /system/bin/sh -n aqua-netbird-start
-install_file passwd /system/etc/passwd 0644
+/system/bin/sh -n aqua-key-ssh-start
 install_file aqua-netbird-start /system/bin/aqua-netbird-start 0755
 install_file aqua-netbird.rc /system/etc/init/aqua-netbird.rc 0644
+install_file aqua-key-ssh-start /system/bin/aqua-key-ssh-start 0755
+install_file aqua-key-ssh.rc /system/etc/init/aqua-key-ssh.rc 0644
 sync

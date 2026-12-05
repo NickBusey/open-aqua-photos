@@ -1,0 +1,136 @@
+#!/system/bin/sh
+set -eu
+umask 077
+
+package=net.christianbeier.droidvnc_ng
+iface=wt0
+port=5900
+scale=0.25
+state=/data/misc/aqua-vnc
+input=$package/$package.InputService
+app=/data/user/0/$package
+prefs=$app/shared_prefs
+pref_file=$prefs/${package}_preferences.xml
+{
+    IFS= read -r admin
+    IFS= read -r access_key
+    IFS= read -r password
+} <"$state/config"
+
+input_is_bound() {
+    dumpsys accessibility | grep -Fq 'Service[label=droidVNC-NG,'
+}
+
+refresh_input() {
+    enabled=$(settings get secure enabled_accessibility_services)
+    others=
+    saved_ifs=$IFS
+    IFS=:
+    set -f
+    for service in $enabled; do
+        case "$service" in
+            ''|null|"$input"|"$package/.InputService") ;;
+            *) others=${others:+$others:}$service ;;
+        esac
+    done
+    set +f
+    IFS=$saved_ifs
+    # Re-register an unbound service so Android rechecks a saved setting after boot.
+    if [ "$enabled" != "$others" ]; then
+        settings put secure enabled_accessibility_services "$others"
+    fi
+    settings put secure enabled_accessibility_services "${others:+$others:}$input"
+    settings put secure accessibility_enabled 1
+}
+
+open_app() {
+    am start -W --user 0 -n "$package/.MainActivity" | grep -q '^Status: ok$'
+}
+
+if [ "${1:-}" = check ]; then
+    input_is_bound &&
+        grep -Fq 'name="input_last_enabled" value="true"' "$pref_file" &&
+        grep -Fq "name=\"server_last_scaling\" value=\"$scale\"" "$pref_file"
+    exit
+fi
+
+if [ "${1:-}" = prepare ]; then
+    owner=$(stat -c '%u:%g' "$app")
+    am force-stop --user 0 "$package"
+    mkdir -p "$prefs"
+    cat >"$pref_file.aqua-tmp" <<EOF
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <string name="settings_access_key">$access_key</string>
+    <string name="settings_password">$password</string>
+    <string name="settings_interface">$iface</string>
+    <int name="settings_port" value="$port" />
+    <boolean name="settings_start_on_boot" value="false" />
+    <boolean name="settings_file_transfer" value="false" />
+</map>
+EOF
+    chown "$owner" "$prefs" "$pref_file.aqua-tmp"
+    mv -f "$pref_file.aqua-tmp" "$pref_file"
+    restorecon -RF "$prefs"
+    # Android 7 cannot start this service until the package has been opened.
+    open_app
+    appops set "$package" PROJECT_MEDIA allow
+    if ! input_is_bound; then refresh_input; fi
+    appops write-settings >/dev/null
+    exit
+fi
+
+while ! ip -4 addr show dev "$iface" 2>/dev/null | grep -q 'inet '; do
+    sleep 2
+done
+
+# Apply the VNC source restrictions before NetBird's filter rules, which it
+# can recreate after startup. The allowed peer still passes through NetBird policy.
+iptables -w -t mangle -C INPUT -p tcp --dport "$port" ! -i "$iface" -j DROP 2>/dev/null ||
+    iptables -w -t mangle -I INPUT 1 -p tcp --dport "$port" ! -i "$iface" -j DROP
+iptables -w -t mangle -C INPUT -i "$iface" -p tcp --dport "$port" ! -s "$admin/32" -j DROP 2>/dev/null ||
+    iptables -w -t mangle -I INPUT 1 -i "$iface" -p tcp --dport "$port" ! -s "$admin/32" -j DROP
+ip6tables -w -t mangle -C INPUT -p tcp --dport "$port" -j DROP 2>/dev/null ||
+    ip6tables -w -t mangle -I INPUT 1 -p tcp --dport "$port" -j DROP
+if ! ip -4 route get "$admin" | grep -q "dev $iface "; then
+    ip -4 rule add pref 10412 to "$admin/32" lookup main
+fi
+ip -4 route get "$admin" | grep -q "dev $iface "
+
+appops set "$package" PROJECT_MEDIA allow
+opened_app=false
+if ! input_is_bound; then
+    # Open the package and return to Home while Android binds its input service.
+    open_app
+    opened_app=true
+    refresh_input
+    am start --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME
+fi
+
+elapsed=0
+until input_is_bound; do
+    if [ "$elapsed" -ge 150 ]; then
+        echo 'Android did not bind the VNC input service.' >&2
+        exit 1
+    fi
+    if [ "$elapsed" -gt 0 ] && [ $((elapsed % 30)) -eq 0 ]; then
+        refresh_input
+    fi
+    sleep 2
+    elapsed=$((elapsed + 2))
+done
+
+output=$(am startservice --user 0 -n "$package/.MainService" \
+    -a "$package.ACTION_START" \
+    --es "$package.EXTRA_ACCESS_KEY" "$access_key" \
+    --es "$package.EXTRA_INTERFACE" "$iface" \
+    --ei "$package.EXTRA_PORT" "$port" \
+    --ef "$package.EXTRA_SCALING" "$scale" \
+    --ez "$package.EXTRA_VIEW_ONLY" false \
+    --ez "$package.EXTRA_FILE_TRANSFER" false 2>&1)
+printf '%s\n' "$output"
+if printf '%s\n' "$output" | grep -q '^Error:'; then exit 1; fi
+if $opened_app; then
+    sleep 2
+    am start --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME
+fi

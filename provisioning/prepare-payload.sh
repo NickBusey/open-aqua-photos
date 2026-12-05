@@ -11,7 +11,7 @@ case "${1:-}" in
 esac
 [ "$#" -le 1 ]
 command -v curl >/dev/null
-command -v go >/dev/null || { echo 'Install Go 1.21 or newer to build the DNS helper.' >&2; exit 1; }
+command -v go >/dev/null || { echo 'Install Go 1.26 or newer to build the frame services.' >&2; exit 1; }
 mkdir -p payload
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/aqua-payload.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -44,7 +44,9 @@ verify payload/netbird-linux-arm64.tgz "$netbird_sha"
 
 GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
     go build -trimpath -o "$tmp/dnsloop" device/dnsloop.go
-mv "$tmp/dnsloop" payload/dnsloop
+GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+    go -C device/key-ssh build -mod=readonly -trimpath -o "$tmp/aqua-key-sshd" .
+mv "$tmp/dnsloop" "$tmp/aqua-key-sshd" payload/
 
 if $repair; then
     command -v unzip >/dev/null

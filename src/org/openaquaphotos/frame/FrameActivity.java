@@ -22,28 +22,46 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
+import android.widget.TextClock;
 import android.widget.TextView;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 public final class FrameActivity extends Activity {
     private static final int STORAGE_REQUEST = 1;
-    private static final int[] DELAYS = {5, 10, 15, 30, 60};
+    private static final int[] DELAYS = {5, 10, 15, 30, 60, 300, 900, 3600, 86400};
+    private static final String[] DELAY_LABELS = {
+            "5 seconds", "10 seconds", "15 seconds", "30 seconds", "1 minute",
+            "5 minutes", "15 minutes", "1 hour", "24 hours"
+    };
     private static final int PAPER = 0xfff1f2e9;
     private static final int MUTED = 0xffb6c3b7;
     private static final int ACCENT = 0xffd7e5cc;
     private static final int BACKGROUND = 0xff101613;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService scanWorker = Executors.newSingleThreadExecutor();
+    private final ExecutorService photoWorker = Executors.newSingleThreadExecutor();
+    private final ExecutorService prefetchWorker = Executors.newSingleThreadExecutor();
+    private final PhotoCache cache = new PhotoCache();
+    private Future<?> loadingPhoto;
+    private Future<?> prefetching;
+    private int pendingIndex;
     private final Runnable advance = () -> move(1);
     private final Runnable rescan = () -> scan(false);
     private SharedPreferences prefs;
     private ImageView image;
+    private ImageView previousImage;
+    private LinearLayout clock;
+    private DisplayBrightness brightness;
+    private long shuffleSeed;
     private LinearLayout empty;
     private LinearLayout controls;
     private TextView status;
@@ -63,6 +81,11 @@ public final class FrameActivity extends Activity {
         super.onCreate(state);
         prefs = getSharedPreferences("frame", MODE_PRIVATE);
         paused = prefs.getBoolean("paused", false);
+        if (!prefs.contains("shuffle_seed")) {
+            prefs.edit().putLong("shuffle_seed", new Random().nextLong()).apply();
+        }
+        shuffleSeed = prefs.getLong("shuffle_seed", 0);
+        brightness = new DisplayBrightness(this, getWindow());
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(buildScreen());
         enterFullScreen();
@@ -71,26 +94,29 @@ public final class FrameActivity extends Activity {
     @Override public void onResume() {
         super.onResume();
         active = true;
+        applyBrightness();
         scheduleSlide();
         scan(true);
     }
 
     @Override public void onPause() {
         active = false;
+        brightness.stop();
         invalidateWork();
         super.onPause();
     }
 
     @Override public void onDestroy() {
         invalidateWork();
-        worker.shutdownNow();
+        scanWorker.shutdownNow();
+        photoWorker.shutdownNow();
+        prefetchWorker.shutdownNow();
         super.onDestroy();
     }
 
     private void invalidateWork() {
         scanId++;
-        loadId++;
-        loading = false;
+        cancelPhotoWork();
         handler.removeCallbacks(advance);
         handler.removeCallbacks(rescan);
     }
@@ -110,6 +136,8 @@ public final class FrameActivity extends Activity {
     private View buildScreen() {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
+        previousImage = new ImageView(this);
+        root.addView(previousImage, new FrameLayout.LayoutParams(-1, -1));
         image = new ImageView(this);
         applyScale();
         image.setContentDescription("Current photo");
@@ -146,6 +174,26 @@ public final class FrameActivity extends Activity {
         empty.addView(emptyButtons);
         root.addView(empty, new FrameLayout.LayoutParams(-1, -1));
         updateEmpty();
+
+        clock = new LinearLayout(this);
+        clock.setOrientation(LinearLayout.VERTICAL);
+        clock.setPadding(dp(16), dp(8), dp(16), dp(10));
+        clock.setBackground(panel(0xca101613, 14));
+        TextClock time = new TextClock(this);
+        time.setTextColor(PAPER);
+        time.setTextSize(34);
+        clock.addView(time);
+        TextClock date = new TextClock(this);
+        date.setTextColor(MUTED);
+        date.setTextSize(14);
+        date.setFormat12Hour("EEE, MMM d");
+        date.setFormat24Hour("EEE, MMM d");
+        clock.addView(date);
+        FrameLayout.LayoutParams clockPosition = new FrameLayout.LayoutParams(-2, -2,
+                Gravity.BOTTOM | Gravity.START);
+        clockPosition.setMargins(dp(24), 0, dp(24), dp(24));
+        root.addView(clock, clockPosition);
+        clock.setVisibility(View.GONE);
 
         controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
@@ -238,8 +286,10 @@ public final class FrameActivity extends Activity {
 
         int ticket = ++scanId;
         File selected = folder();
-        worker.execute(() -> {
+        int order = prefs.getInt("album_order", AlbumOrder.FOLDER_ORDER);
+        scanWorker.execute(() -> {
             List<File> result = PhotoLibrary.scan(selected);
+            AlbumOrder.apply(result, order, shuffleSeed);
             handler.post(() -> {
                 if (!active || ticket != scanId) return;
                 updateAlbum(result);
@@ -249,15 +299,17 @@ public final class FrameActivity extends Activity {
     }
 
     private void updateAlbum(List<File> result) {
-        if (photos.equals(result) && (displayed || loading)) return;
+        if (photos.equals(result) && (displayed || loading)) {
+            if (displayed && !loading && prefetching == null) preloadNeighbors();
+            return;
+        }
         File current = photos.isEmpty() ? null : photos.get(index);
         photos = result;
-        loadId++;
-        loading = false;
+        cancelPhotoWork();
         if (photos.isEmpty()) {
             index = 0;
             displayed = false;
-            image.setImageDrawable(null);
+            clearPhoto();
             controls.setVisibility(View.GONE);
             empty.setVisibility(View.VISIBLE);
             updateEmpty();
@@ -270,6 +322,7 @@ public final class FrameActivity extends Activity {
             index = retained;
             refreshControls();
             scheduleSlide();
+            preloadNeighbors();
         } else {
             int saved = photos.indexOf(new File(prefs.getString("current", "")));
             index = saved >= 0 ? saved : 0;
@@ -277,47 +330,106 @@ public final class FrameActivity extends Activity {
         }
     }
 
+    private void cancelPhotoWork() {
+        loadId++;
+        loading = false;
+        if (loadingPhoto != null) loadingPhoto.cancel(true);
+        if (prefetching != null) prefetching.cancel(true);
+        loadingPhoto = null;
+        prefetching = null;
+    }
+
     private void showPhoto(int first, int direction) {
         handler.removeCallbacks(advance);
-        int ticket = ++loadId;
+        cancelPhotoWork();
+        Bitmap ready = cache.find(photos.get(first));
+        if (ready != null) {
+            finishPhoto(first, ready);
+            return;
+        }
+
+        int ticket = loadId;
+        pendingIndex = first;
         loading = true;
         List<File> album = photos;
-        worker.execute(() -> {
+        loadingPhoto = photoWorker.submit(() -> {
             Bitmap bitmap = null;
             int candidate = first;
             for (int tried = 0; tried < album.size(); tried++) {
-                try {
-                    bitmap = PhotoLibrary.read(album.get(candidate));
-                } catch (RuntimeException ignored) {
-                    // Corrupt photos and cards removed mid-read can be skipped.
-                }
+                if (Thread.currentThread().isInterrupted()) return;
+                bitmap = readPhoto(album.get(candidate));
                 if (bitmap != null) break;
                 candidate = nextIndex(candidate, direction, album.size());
             }
             final Bitmap loaded = bitmap;
             final int selected = candidate;
             handler.post(() -> {
-                if (!active || ticket != loadId || album != photos) {
-                    if (loaded != null) loaded.recycle();
-                    return;
+                if (active && ticket == loadId && album == photos) {
+                    finishPhoto(selected, loaded);
                 }
-                loading = false;
-                displayed = loaded != null;
-                if (displayed) {
-                    index = selected;
-                    image.setImageBitmap(loaded);
-                    empty.setVisibility(View.GONE);
-                    prefs.edit().putString("current", album.get(index).getPath()).apply();
-                } else {
-                    image.setImageDrawable(null);
-                    controls.setVisibility(View.GONE);
-                    empty.setVisibility(View.VISIBLE);
-                    updateEmpty();
-                }
-                refreshControls();
-                scheduleSlide();
             });
         });
+    }
+
+    private Bitmap readPhoto(File file) {
+        try {
+            return cache.load(file);
+        } catch (RuntimeException ignored) {
+            // Corrupt photos and cards removed during decoding can be skipped.
+            return null;
+        }
+    }
+
+    private void finishPhoto(int selected, Bitmap bitmap) {
+        loadingPhoto = null;
+        loading = false;
+        displayed = bitmap != null;
+        if (displayed) {
+            index = selected;
+            displayPhoto(bitmap);
+            empty.setVisibility(View.GONE);
+            prefs.edit().putString("current", photos.get(index).getPath()).apply();
+            preloadNeighbors();
+        } else {
+            clearPhoto();
+            controls.setVisibility(View.GONE);
+            empty.setVisibility(View.VISIBLE);
+            updateEmpty();
+        }
+        refreshControls();
+        scheduleSlide();
+    }
+
+    private void preloadNeighbors() {
+        if (photos.size() < 2) return;
+        File next = photos.get(nextIndex(index, 1, photos.size()));
+        File previous = photos.get(nextIndex(index, -1, photos.size()));
+        prefetching = prefetchWorker.submit(() -> {
+            readPhoto(next);
+            if (!next.equals(previous) && !Thread.currentThread().isInterrupted()) {
+                readPhoto(previous);
+            }
+        });
+    }
+
+    private void displayPhoto(Bitmap bitmap) {
+        image.animate().cancel();
+        boolean fade = prefs.getBoolean("fade", false) && image.getDrawable() != null;
+        previousImage.setImageDrawable(fade ? image.getDrawable() : null);
+        image.setAlpha(fade ? 0f : 1f);
+        image.setImageBitmap(bitmap);
+        if (fade) {
+            image.animate().alpha(1).setDuration(280)
+                    .withEndAction(() -> previousImage.setImageDrawable(null)).start();
+        }
+    }
+
+    private void clearPhoto() {
+        image.animate().cancel();
+        image.setAlpha(1f);
+        image.setImageDrawable(null);
+        previousImage.setImageDrawable(null);
+        updateClock();
     }
 
     private static int nextIndex(int current, int offset, int count) {
@@ -325,8 +437,9 @@ public final class FrameActivity extends Activity {
     }
 
     private void move(int offset) {
-        if (!loading && !photos.isEmpty()) {
-            showPhoto(nextIndex(index, offset, photos.size()), offset);
+        if (!photos.isEmpty()) {
+            int from = loading ? pendingIndex : index;
+            showPhoto(nextIndex(from, offset, photos.size()), offset);
         }
     }
 
@@ -334,12 +447,19 @@ public final class FrameActivity extends Activity {
         if (displayed) {
             refreshControls();
             controls.setVisibility(controls.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+            updateClock();
         }
     }
 
     private void refreshControls() {
         status.setText((index + 1) + " / " + photos.size());
         playButton.setText(paused ? "Play" : "Pause");
+        updateClock();
+    }
+
+    private void updateClock() {
+        clock.setVisibility(displayed && prefs.getBoolean("show_clock", false)
+                && controls.getVisibility() != View.VISIBLE ? View.VISIBLE : View.GONE);
     }
 
     private void togglePlayback() {
@@ -409,7 +529,7 @@ public final class FrameActivity extends Activity {
         photos = Collections.emptyList();
         displayed = false;
         index = 0;
-        image.setImageDrawable(null);
+        clearPhoto();
         controls.setVisibility(View.GONE);
         empty.setVisibility(View.VISIBLE);
         emptyMessage.setText("Opening photo folder…");
@@ -417,29 +537,113 @@ public final class FrameActivity extends Activity {
     }
 
     private void settings() {
+        String[] items = {"Photo folder", "Time per photo", "Slideshow order", "Transition",
+                "Fit or fill", "Show date and time", "Screen brightness", "Refresh photos"};
+        Runnable[] actions = {this::chooseFolder, this::chooseDelay, this::chooseOrder,
+                this::chooseTransition, this::chooseScale, this::chooseClock,
+                this::chooseBrightness, () -> scan(false)};
         new AlertDialog.Builder(this).setTitle("Slideshow settings")
-                .setItems(new String[] {"Photo folder", "Time per photo", "Fit or fill", "Refresh photos"},
-                        (dialog, which) -> {
-                            if (which == 0) chooseFolder();
-                            else if (which == 1) chooseDelay();
-                            else if (which == 2) chooseScale();
-                            else scan(false);
-                        }).setNegativeButton("Done", null).show();
+                .setItems(items, (dialog, which) -> actions[which].run())
+                .setNegativeButton("Done", null).show();
     }
 
     private void chooseDelay() {
-        String[] labels = new String[DELAYS.length];
         int selected = 0;
         for (int i = 0; i < DELAYS.length; i++) {
-            labels[i] = DELAYS[i] + " seconds";
             if (DELAYS[i] == prefs.getInt("seconds", 15)) selected = i;
         }
         new AlertDialog.Builder(this).setTitle("Time per photo")
-                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                .setSingleChoiceItems(DELAY_LABELS, selected, (dialog, which) -> {
                     prefs.edit().putInt("seconds", DELAYS[which]).apply();
                     scheduleSlide();
                     dialog.dismiss();
                 }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void chooseOrder() {
+        new AlertDialog.Builder(this).setTitle("Slideshow order")
+                .setSingleChoiceItems(new String[] {"Folder order", "Newest files first", "Shuffle"},
+                        prefs.getInt("album_order", AlbumOrder.FOLDER_ORDER), (dialog, which) -> {
+                            prefs.edit().putInt("album_order", which).apply();
+                            scan(false);
+                            dialog.dismiss();
+                        }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void chooseTransition() {
+        chooseToggle("Transition", "Instant", "Fade", "fade");
+    }
+
+    private void chooseClock() {
+        chooseToggle("Show date and time", "Hide", "Show", "show_clock");
+    }
+
+    private void chooseToggle(String title, String off, String on, String key) {
+        new AlertDialog.Builder(this).setTitle(title)
+                .setSingleChoiceItems(new String[] {off, on},
+                        prefs.getBoolean(key, false) ? 1 : 0, (dialog, which) -> {
+                            prefs.edit().putBoolean(key, which == 1).apply();
+                            updateClock();
+                            dialog.dismiss();
+                        }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void applyBrightness() {
+        brightness.start(prefs.getInt("brightness_mode", DisplayBrightness.SYSTEM),
+                prefs.getInt("brightness_percent", 70));
+    }
+
+    private void chooseBrightness() {
+        String[] modes = brightness.hasLightSensor()
+                ? new String[] {"System default", "Manual", "Ambient light"}
+                : new String[] {"System default", "Manual"};
+        int selected = prefs.getInt("brightness_mode", DisplayBrightness.SYSTEM);
+        new AlertDialog.Builder(this).setTitle("Screen brightness")
+                .setSingleChoiceItems(modes, selected < modes.length ? selected : 0,
+                        (dialog, which) -> {
+                            dialog.dismiss();
+                            if (which == DisplayBrightness.MANUAL) {
+                                chooseManualBrightness();
+                            } else {
+                                prefs.edit().putInt("brightness_mode", which).apply();
+                                applyBrightness();
+                            }
+                        }).setNegativeButton("Cancel", null).show();
+    }
+
+    private void chooseManualBrightness() {
+        int start = Math.max(DisplayBrightness.MIN_PERCENT,
+                prefs.getInt("brightness_percent", 70));
+        LinearLayout preview = new LinearLayout(this);
+        preview.setOrientation(LinearLayout.VERTICAL);
+        preview.setPadding(dp(24), dp(12), dp(24), dp(12));
+        TextView value = label(start + "%", 16, PAPER);
+        preview.addView(value);
+        SeekBar slider = new SeekBar(this);
+        slider.setMax(100 - DisplayBrightness.MIN_PERCENT);
+        slider.setProgress(start - DisplayBrightness.MIN_PERCENT);
+        preview.addView(slider);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Manual brightness")
+                .setView(preview).setNegativeButton("Cancel", null)
+                .setPositiveButton("Apply", (d, w) -> {
+                    prefs.edit().putInt("brightness_mode", DisplayBrightness.MANUAL)
+                            .putInt("brightness_percent", slider.getProgress()
+                                    + DisplayBrightness.MIN_PERCENT).apply();
+                    applyBrightness();
+                }).create();
+        dialog.setOnShowListener(d -> DisplayBrightness.setLevel(dialog.getWindow(),
+                DisplayBrightness.manualLevel(start)));
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                int percent = progress + DisplayBrightness.MIN_PERCENT;
+                value.setText(percent + "%");
+                if (dialog.isShowing()) DisplayBrightness.setLevel(dialog.getWindow(),
+                        DisplayBrightness.manualLevel(percent));
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        dialog.show();
     }
 
     private void chooseScale() {
@@ -453,7 +657,9 @@ public final class FrameActivity extends Activity {
     }
 
     private void applyScale() {
-        image.setScaleType(prefs.getBoolean("fill", false)
-                ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER);
+        ImageView.ScaleType scale = prefs.getBoolean("fill", false)
+                ? ImageView.ScaleType.CENTER_CROP : ImageView.ScaleType.FIT_CENTER;
+        image.setScaleType(scale);
+        previousImage.setScaleType(scale);
     }
 }
