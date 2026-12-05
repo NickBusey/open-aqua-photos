@@ -10,8 +10,15 @@ package=org.openaquaphotos.frame
 work=$(mktemp -d /data/local/tmp/open-aqua-update.XXXXXXXX)
 apk=$work/update.apk
 cleanup() {
+    result=$?
+    trap - EXIT
+    if [ "${migration_pending:-false}" = true ] && ! rollback_signing_migration; then
+        printf 'APK recovery needs attention. Backups are in %s.\n' "$migration_backup" >&2
+        result=1
+    fi
     rm -f "$apk"
     rmdir "$work"
+    exit "$result"
 }
 trap cleanup EXIT
 trap 'exit 143' TERM INT HUP
@@ -48,13 +55,22 @@ resume=false
 if dumpsys activity activities | grep -q "mResumedActivity:.* $package/"; then
     resume=true
 fi
-output=$(pm install -r -g "$apk") || { printf '%s\n' "$output" >&2; exit 1; }
-printf '%s\n' "$output"
-printf '%s\n' "$output" | grep -qx Success
+start_frame() {
+    component=.FrameActivity
+    if [ "${was_home:-false}" = true ]; then component=.Home; fi
+    am start -n "$package/$component"
+}
+if output=$(pm install -r -g "$apk" 2>&1) && printf '%s\n' "$output" | grep -qx Success; then
+    printf '%s\n' "$output"
+elif [ "${3:-}" = migrate ] && printf '%s\n' "$output" | grep -q 'INSTALL_FAILED_UPDATE_INCOMPATIBLE'; then
+    migrate_signing_key
+else
+    printf '%s\n' "$output" >&2
+    exit 1
+fi
 installed=$(dumpsys package "$package" |
     sed -n 's/^[[:space:]]*versionCode=\([0-9][0-9]*\).*$/\1/p' | head -n 1)
 [ "$installed" = "$version" ] || { echo 'Installed version could not be confirmed.' >&2; exit 1; }
-if $resume; then
-    am start -n "$package/.FrameActivity"
-fi
+if $resume; then start_frame; fi
+migration_pending=false
 printf 'Verified %s version code %s.\n' "$package" "$installed"
