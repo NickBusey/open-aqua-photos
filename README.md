@@ -1,6 +1,23 @@
 # Open Aqua Photos
 
+<p>
+  <img src="docs/dashboard-frames.png" alt="Desktop dashboard listing three online frames, each with its current photo" width="49%">
+  <img src="docs/dashboard-frame-detail.png" alt="Frame details showing playback controls, SSH, VNC, and manager buttons, live measurements, and the photo album" width="49%">
+</p>
+
 A local photo slideshow for the Dragon Touch Modern 10 Aqua. It runs on Android 7.1 and reads JPEG, PNG, and WebP images from a folder on the frame. No account is required.
+
+## Features
+
+- Remote access and management via optional NetBird
+- Remote SSH and VNC access
+- Remote app updates
+- Weather widgets
+- Home Assistant integration
+
+## Set up and check frames
+
+Use the [desktop dashboard](frame-status/README.md) to provision frames over USB, check uptime, and open an SSH terminal. Open a [frame’s management page](frame-manager/README.md) over Wi-Fi or NetBird to manage its album directly.
 
 ## Use the slideshow
 
@@ -18,10 +35,6 @@ Tap a photo to show the controls, or swipe anywhere on it to move between photos
 The app remembers the folder, settings, and last photo. It rescans the selected folder while open.
 
 The build installs as a separate app for USB testing. Its Android Home entry is disabled by default. On a frame where the vendor app is already the default Home app, the Home button returns to the vendor app.
-
-## Set up and check frames
-
-Use the [desktop dashboard](frame-status/README.md) to provision frames over USB, check uptime, and open an SSH terminal. Open a [frame’s management page](frame-manager/README.md) over Wi-Fi or NetBird to manage its album directly.
 
 ## Build and install over USB
 

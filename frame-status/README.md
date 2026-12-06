@@ -6,7 +6,7 @@ A SvelteKit 3 and Wails 3 desktop app for checking and setting up Open Aqua Phot
 
 Install Go 1.26 or later, Node.js 22.17 or later, OpenSSH, and the [Wails platform prerequisites](https://v3.wails.io/getting-started/installation/). External terminal actions use Terminal on macOS or `x-terminal-emulator` on Linux.
 
-From the repository root:
+From the repository root, run `make app`. It installs the frontend dependencies and rebuilds the frontend only when they have changed, then launches the app. The equivalent manual steps are:
 
 ```sh
 cd frame-status
