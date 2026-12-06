@@ -1,14 +1,12 @@
 # Open Aqua Photos plan
 
-- Verify that the display schedule turns the screen off and wakes it on Aqua hardware.
 - Add video and audio playback, album browsing, favorites, and collage views.
 - Calendar integration
 - Shared family albums with likes and comments
 - Seasonal albums
 - Immich integration
-- Home Assistant integration
-    - Display a dashboard
-- Allow swiping between the slideshow and browser tabs, with optional auto-refresh
+- Home Assistant dashboard display
+- Allow swiping between the slideshow and browser tabs, with optional auto-refresh (aka arbitrary live web dashboards)
 
 ## Voice commands with “Hey Aqua”
 
