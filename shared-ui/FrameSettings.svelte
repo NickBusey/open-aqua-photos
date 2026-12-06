@@ -5,6 +5,9 @@
     showInfo?: boolean; weatherLocation?: string;
     showDailyForecast?: boolean; showHourlyForecast?: boolean;
     brightnessMode: 'system' | 'manual' | 'ambient'; brightnessPercent: number;
+    scheduleEnabled?: boolean; scheduleOff?: string; scheduleOn?: string; dimPercent?: number;
+    mqttEnabled?: boolean; mqttHost?: string; mqttPort?: number; mqttUsername?: string;
+    mqttPassword?: string; mqttPasswordSaved?: boolean;
   };
 </script>
 
@@ -44,7 +47,10 @@
     saving = true;
     error = '';
     try {
-      await write({ ...settings, folder: settings.folder.trim(), weatherLocation: settings.weatherLocation?.trim() });
+      await write({
+        ...settings, folder: settings.folder.trim(), weatherLocation: settings.weatherLocation?.trim(),
+        mqttHost: settings.mqttHost?.trim(), mqttUsername: settings.mqttUsername?.trim()
+      });
       dialog.close();
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
@@ -106,10 +112,6 @@
         {#if settings.showInfo !== undefined}
           <label class="checkbox"><input type="checkbox" bind:checked={settings.showInfo} /> Info overlay</label>
           {#if settings.showInfo}
-            <label class="folder">Weather location
-              <input type="text" bind:value={settings.weatherLocation} maxlength="100" placeholder="City or postal code" />
-              <small>Weather data from <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>.</small>
-            </label>
             {#if settings.showDailyForecast !== undefined}
               <label class="checkbox"><input type="checkbox" bind:checked={settings.showDailyForecast} /> Three-day forecast</label>
               <label class="checkbox"><input type="checkbox" bind:checked={settings.showHourlyForecast} /> 24-hour weather chart</label>
@@ -119,6 +121,38 @@
           {/if}
         {:else}
           <label class="checkbox"><input type="checkbox" bind:checked={settings.showClock} /> Show date and time</label>
+        {/if}
+        {#if settings.scheduleEnabled !== undefined}
+          <label class="checkbox"><input type="checkbox" bind:checked={settings.scheduleEnabled} /> Display schedule</label>
+          {#if settings.scheduleEnabled}
+            <label>Screen off <input type="time" bind:value={settings.scheduleOff} required /></label>
+            <label>Screen on <input type="time" bind:value={settings.scheduleOn} required /></label>
+            <label class="folder">Brightness after sunset (%)
+              <input type="number" min="8" max="100" step="1" bind:value={settings.dimPercent} required />
+              <small>Dims from sunset to sunrise at the weather location and turns off between the times above. Tap the frame to wake it.</small>
+            </label>
+          {/if}
+        {/if}
+        {#if settings.showInfo || settings.scheduleEnabled}
+          <label class="folder">Weather location
+            <input type="text" bind:value={settings.weatherLocation} maxlength="100" placeholder="City or postal code" />
+            <small>Weather and location data from <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>.</small>
+          </label>
+        {/if}
+        {#if settings.mqttEnabled !== undefined}
+          <label class="checkbox"><input type="checkbox" bind:checked={settings.mqttEnabled} /> Home Assistant (MQTT)</label>
+          {#if settings.mqttEnabled}
+            <label>Broker address
+              <input type="text" bind:value={settings.mqttHost} required maxlength="253" placeholder="mqtt.example.net" />
+            </label>
+            <label>Port <input type="number" min="1" max="65535" step="1" bind:value={settings.mqttPort} required /></label>
+            <label>Username <input type="text" bind:value={settings.mqttUsername} maxlength="100" autocomplete="off" /></label>
+            <label>Password
+              <input type="password" bind:value={settings.mqttPassword} maxlength="200" autocomplete="new-password"
+                disabled={!settings.mqttUsername?.trim()} placeholder={settings.mqttPasswordSaved ? 'Saved' : ''} />
+            </label>
+            <small class="folder">Home Assistant finds the frame through MQTT discovery. It can read the light sensor and control the screen and slideshow.</small>
+          {/if}
         {/if}
       </fieldset>
       {#if error}<p role="alert">{error}</p>{/if}

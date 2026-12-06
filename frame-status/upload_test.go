@@ -43,7 +43,7 @@ func TestPhotoBatchUsesOnlySelectedFilesAndDestinations(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			if r.URL.Path == "/api/v1/photos/file" && r.URL.Query().Get("uploader") != "Camille Lee" {
+			if r.URL.Path == "/api/v1/photos/file" && r.URL.Query().Get("uploader") != "Example uploader" {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -58,12 +58,12 @@ func TestPhotoBatchUsesOnlySelectedFilesAndDestinations(t *testing.T) {
 		t.Cleanup(server.Close)
 		return server, received
 	}
-	nick, sentToNick := newDestination("")
-	kim, sentToKim := newDestination("two.PNG")
+	firstFrame, sentToFirst := newDestination("")
+	secondFrame, sentToSecond := newDestination("two.PNG")
 	inventory := filepath.Join(dir, "frames.json")
 	data, err := json.Marshal([]Frame{
-		{Name: "Nick", Host: "nick", APIURL: nick.URL, APITokenFile: token},
-		{Name: "Kim", Host: "kim", APIURL: kim.URL, APITokenFile: token},
+		{Name: "First frame", Host: "frame-one", APIURL: firstFrame.URL, APITokenFile: token},
+		{Name: "Second frame", Host: "frame-two", APIURL: secondFrame.URL, APITokenFile: token},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -75,20 +75,20 @@ func TestPhotoBatchUsesOnlySelectedFilesAndDestinations(t *testing.T) {
 		batch[0].ID: batch[0], batch[1].ID: batch[1],
 	}}
 	ids := []string{batch[0].ID, batch[1].ID}
-	if result, err := service.UploadPhotos(context.Background(), "nick", ids, "Camille Lee"); err != nil || result.Sent != 2 || len(result.Errors) != 0 {
-		t.Fatalf("Nick upload = %+v, %v", result, err)
+	if result, err := service.UploadPhotos(context.Background(), "frame-one", ids, "Example uploader"); err != nil || result.Sent != 2 || len(result.Errors) != 0 {
+		t.Fatalf("first frame upload = %+v, %v", result, err)
 	}
-	if len(sentToNick) != 3 || len(sentToKim) != 0 {
-		t.Fatalf("unexpected deliveries after Nick's upload: %d, %d", len(sentToNick), len(sentToKim))
+	if len(sentToFirst) != 3 || len(sentToSecond) != 0 {
+		t.Fatalf("unexpected deliveries after uploading to the first frame: %d, %d", len(sentToFirst), len(sentToSecond))
 	}
-	if result, err := service.UploadPhotos(context.Background(), "kim", ids, "Camille Lee"); err != nil || result.Sent != 1 ||
+	if result, err := service.UploadPhotos(context.Background(), "frame-two", ids, "Example uploader"); err != nil || result.Sent != 1 ||
 		len(result.Errors) != 1 || !strings.Contains(result.Errors[0], "two.PNG") {
-		t.Fatalf("Kim upload = %+v, %v", result, err)
+		t.Fatalf("second frame upload = %+v, %v", result, err)
 	}
-	if len(sentToKim) != 2 {
-		t.Fatalf("unexpected deliveries after Kim's upload: %d", len(sentToKim))
+	if len(sentToSecond) != 2 {
+		t.Fatalf("unexpected deliveries after uploading to the second frame: %d", len(sentToSecond))
 	}
-	if _, err := service.UploadPhotos(context.Background(), "nick", []string{first}, ""); err == nil {
+	if _, err := service.UploadPhotos(context.Background(), "frame-one", []string{first}, ""); err == nil {
 		t.Fatal("accepted a filesystem path as an upload ID")
 	}
 }

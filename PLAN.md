@@ -1,42 +1,26 @@
 # Open Aqua Photos plan
 
-Build and maintain an offline photo frame for the Dragon Touch Modern 10 Aqua. The current hardware runs Android 7.1.2 on a 64-bit Allwinner A63, with a 2048×1536 display. Keep each frame usable on wall power with no computer attached.
+- Verify that the display schedule turns the screen off and wakes it on Aqua hardware.
+- Add video and audio playback, album browsing, favorites, and collage views.
+- Calendar integration
+- Shared family albums with likes and comments
+- Seasonal albums
+- Immich integration
+- Home Assistant integration
+    - Display a dashboard
+- Allow swiping between the slideshow and browser tabs, with optional auto-refresh
 
-## 1. Repair the stock frame
+## Voice commands with “Hey Aqua”
 
-For units showing `CloudPhotoFrame has stopped`, use the signed Dragon Touch CloudPhotoFrame 1.1.43.11 update as an in-place repair. Connect one frame at a time through its internal USB-C service port using the data cable and hub that enumerate it reliably. Leave the existing local photos available for import. The source for the macOS installer is in [provisioning](provisioning/README.md).
+Add an opt-in voice mode to the Android slideshow. Detect “Hey Aqua” on the frame, capture one spoken command, transcribe it, and send the text to a configured endpoint. After a command ends, return to wake-word standby.
 
-## 2. Iterate over USB
+1. **Prototype local wake-word detection.** On a physical Aqua running Android 7.1 (API 25), confirm the firmware’s CPU ABI and that the microphone provides usable 16 kHz mono PCM through `AudioRecord`. Test a small sherpa-onnx English keyword-spotting model with “Hey Aqua.” Measure missed wakes, false triggers from TV and conversation, and CPU and memory use during photo and motion playback before choosing the model and detection threshold. Once validated, package the model and matching native libraries with [`build.sh`](build.sh). [sherpa-onnx Android keyword-spotting demo](https://k2-fsa.github.io/sherpa/onnx/kws/apk.html)
+2. **Capture a single utterance.** Use one `AudioRecord` stream on a background thread for both wake detection and command capture. Keep a short rolling buffer in memory so someone can say “Hey Aqua, show the next photo” in one breath. On detection, show a **Listening** indicator and start the command near the end of the wake phrase. Use voice activity detection to stop command capture after roughly **1 second of silence** once speech starts. Start with a **4-second timeout** for speech to begin and a **15-second maximum** capture window. If the user never starts speaking, discard the audio and return to standby. Tune these defaults on the frame.
+3. **Transcribe and dispatch.** Benchmark a small on-device speech-to-text model first. If transcription is too slow on the frame, send only the captured utterance to a separately configured transcription service. Send one authenticated HTTPS `POST` containing the final, non-empty transcript and a unique request ID to the configured command endpoint. Keep wake-word audio local and command audio in memory only. Show transcription and delivery failures, then return to standby. Retry delivery only if the endpoint can deduplicate by request ID.
+4. **Wire the setting into the slideshow lifecycle.** Add an off-by-default **Voice commands** setting and request `RECORD_AUDIO` when the user enables it. Start capture when [`FrameActivity`](src/org/openaquaphotos/frame/FrameActivity.java) resumes with voice mode enabled and release the mic when the app pauses, the setting is turned off, or the display schedule enters its off phase. The schedule needs a separate hook because it can show a sleep cover without pausing the activity. Treat listening while the app is backgrounded as a separate follow-up that would require a microphone foreground service and firmware testing.
 
-- Build an APK compatible with API 25, install it on the test frame with `adb install -r`, launch Aqua Photos directly, and use `adb logcat` to diagnose failures.
-- Use the same app package and signing key for every update. Store the signing key separately.
-- Verify the slideshow with Wi-Fi off and test pause, next, settings, image orientation, and recovery after an unreadable file. Test an actual SD card and portrait orientation before relying on those features.
-- Keep CloudPhotoFrame as Android Home during iteration. Start with local images in `/sdcard/Pictures/AquaFrame`.
+### Validation on the frame
 
-## 3. Switch Home after validation
-
-Enable Aqua Photos’ Home activity and make it the default on the test frame when the offline slideshow is ready. Verify a full wall-power cycle with USB unplugged. Check that Aqua Photos opens the expected album and continues advancing. Record the procedure to switch Home back to CloudPhotoFrame and verify that procedure on the test unit.
-
-## 4. Deploy over NetBird
-
-- Enroll each frame under a unique peer name. Use the Android startup service so the frame reconnects on wall power.
-- Allow TCP 2222 over NetBird from the administrator computers to the frame group. Install a client public key for the Android `shell` login. Use `su 0` for administrative commands. Verify `id; su 0 id` over the overlay after a power cycle.
-- Use the [NetBird updater](provisioning/README.md#update-aqua-photos-over-netbird) to transfer and verify the signed APK, install it in place, and confirm its version. Exercise it first on the test frame, then roll out one frame at a time.
-- Keep the original photo library available until the imported album is verified on each frame. Convert HEIF photos to a supported format when needed. Keep videos in the original library.
-
-## Vendor feature comparison
-
-The Aqua manual documents fit/fill, playback order and timing, transitions, brightness, light-sensor adjustment, auto-rotation, scheduled display power, local media playback, and photo transfer. The stock Home screen also presents weather, date and time, alarms, video, music, and a photo collage. [Modern 10 Aqua manual](https://cdn.shopify.com/s/files/1/0671/4336/8882/files/modern10aquav1.pdf?v=1779785595#page=8)
-
-| Area | Open Aqua Photos |
-| --- | --- |
-| Slideshow | Folder playback, fit/fill, adjustable timing, shuffle, newest-first order, and fade |
-| Date and time | Optional local date and time overlay |
-| Display | System, manual, and ambient-light brightness. Android handles device rotation. |
-| Display schedule | Verify actual display power-off and wake on Aqua hardware before enabling overnight schedules. |
-| Local media | Photo folders work today. Video and audio playback, album browsing, favorites, and collage views are future work. |
-| Transfer | USB and NetBird are the administrative paths. Family photo submission and a self-hosted inbox are future work. |
-
-## Validation status
-
-The prototype was tested over USB on an Android 7.1.2 Aqua. The local slideshow worked with Wi-Fi disabled, and the startup service and SSH root access were verified on hardware. The public installer has an operator-supplied management URL, network-specific SSH policy, and its own package ID. Validate the full public installer on a newly prepared frame before rolling it out. The first installation as Android Home, a physical SD card, and an APK install over key-authenticated SSH also remain to be tested.
+- Say “Hey Aqua, show the next photo” without pausing. Verify that the endpoint receives exactly one transcript with the first command word intact, that silence ends command capture, and that a second wake phrase works afterward.
+- Say the wake phrase and stay silent. Verify that the app returns to standby without dispatching. Check that ordinary room audio produces zero voice-related network traffic.
+- Deny microphone permission, toggle voice mode off mid-command, leave and reopen the slideshow, and cross the scheduled off/on times. Verify microphone release and recovery. Disconnect the network during dispatch and verify that the app reports the failure and resumes standby without replaying the command.

@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 	"unicode"
 )
 
@@ -29,6 +31,17 @@ type manager struct {
 	thumbs   *thumbnailCache
 	build    buildDetails
 	playback *framePlayback
+	listing  sync.Mutex
+	listings map[string]*albumListing
+	albumGen atomic.Uint64
+}
+
+// albumListing caches a sorted album walk. It stays valid while the manager has not moved any
+// photo and no album directory has changed, which also catches files added outside the manager.
+type albumListing struct {
+	photos     []photoEntry
+	dirs       map[string]time.Time
+	generation uint64
 }
 
 type photoEntry struct {
@@ -95,19 +108,52 @@ func validPhoto(name string) bool {
 
 func (m *manager) list(w http.ResponseWriter, r *http.Request) {
 	trash := r.URL.Query().Get("trash") == "1"
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 {
+		limit = 50
+	}
+	limit = min(100, limit)
+	photos, err := m.albumPhotos(trash)
+	if err != nil {
+		http.Error(w, "Could not read the photo album: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	offset = min(max(0, offset), len(photos))
+	page := slices.Clone(photos[offset:min(len(photos), offset+limit)])
+	if m.thumbs != nil {
+		for i := range page {
+			entry := &page[i]
+			location := photoLocation(r, entry.Path)
+			entry.PreviewData = readThumbnail(m.thumbs.filename(location)+".preview", entry.previewStamp, maxPreviewSize)
+		}
+	}
+	sendJSON(w, struct {
+		Photos []photoEntry `json:"photos"`
+		Total  int          `json:"total"`
+	}{page, len(photos)})
+}
+
+// invalidateAlbum drops cached listings after the manager adds, moves, or removes a photo.
+func (m *manager) invalidateAlbum() {
+	m.albumGen.Add(1)
+}
+
+func (m *manager) albumPhotos(trash bool) ([]photoEntry, error) {
 	base := "."
 	if trash {
 		base = trashFolder
 	}
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit <= 0 {
-		limit = 24
+	m.listing.Lock()
+	defer m.listing.Unlock()
+	generation := m.albumGen.Load()
+	if cached := m.listings[base]; cached != nil && cached.generation == generation && m.unchangedDirs(cached.dirs) {
+		return cached.photos, nil
 	}
-	limit = min(100, limit)
-	photos := []photoEntry{}
+	listing := &albumListing{photos: []photoEntry{}, dirs: map[string]time.Time{}, generation: generation}
 	err := fs.WalkDir(m.root.FS(), base, func(location string, entry fs.DirEntry, err error) error {
 		if trash && location == base && errors.Is(err, fs.ErrNotExist) {
+			listing = nil
 			return nil
 		}
 		if err != nil {
@@ -117,6 +163,15 @@ func (m *manager) list(w http.ResponseWriter, r *http.Request) {
 			if entry.IsDir() {
 				return fs.SkipDir
 			}
+			return nil
+		}
+		if entry.IsDir() {
+			// WalkDir reports a directory before reading it, so later changes alter this time.
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			listing.dirs[location] = info.ModTime()
 			return nil
 		}
 		name := strings.TrimPrefix(location, trashFolder+"/")
@@ -146,27 +201,33 @@ func (m *manager) list(w http.ResponseWriter, r *http.Request) {
 			photo.PreviewURL = photo.ThumbnailURL + "&size=preview"
 			photo.previewStamp = previewVersion(thumbnailVersion(info))
 		}
-		photos = append(photos, photo)
+		listing.photos = append(listing.photos, photo)
 		return nil
 	})
 	if err != nil {
-		http.Error(w, "Could not read the photo album: "+err.Error(), http.StatusInternalServerError)
-		return
+		return nil, err
 	}
-	slices.SortFunc(photos, func(a, b photoEntry) int { return strings.Compare(a.Name, b.Name) })
-	offset = min(max(0, offset), len(photos))
-	page := photos[offset:min(len(photos), offset+limit)]
-	if m.thumbs != nil {
-		for i := range page {
-			entry := &page[i]
-			location := photoLocation(r, entry.Path)
-			entry.PreviewData = readThumbnail(m.thumbs.filename(location)+".preview", entry.previewStamp, maxPreviewSize)
+	if listing == nil {
+		// Trash has not been created yet; listing it again is free.
+		delete(m.listings, base)
+		return []photoEntry{}, nil
+	}
+	slices.SortFunc(listing.photos, func(a, b photoEntry) int { return strings.Compare(a.Name, b.Name) })
+	if m.listings == nil {
+		m.listings = make(map[string]*albumListing)
+	}
+	m.listings[base] = listing
+	return listing.photos, nil
+}
+
+func (m *manager) unchangedDirs(dirs map[string]time.Time) bool {
+	for dir, modified := range dirs {
+		info, err := m.root.Stat(dir)
+		if err != nil || !info.ModTime().Equal(modified) {
+			return false
 		}
 	}
-	sendJSON(w, struct {
-		Photos []photoEntry `json:"photos"`
-		Total  int          `json:"total"`
-	}{page, len(photos)})
+	return true
 }
 
 func (m *manager) stream(w http.ResponseWriter, r *http.Request) {
@@ -222,7 +283,7 @@ func (m *manager) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	m.photo.Lock()
 	defer m.photo.Unlock()
-	if err := m.writeAlbumFile(name, http.MaxBytesReader(w, r.Body, 64<<20), uploader, func(header []byte) bool {
+	if err := m.writeAlbumFile(name, http.MaxBytesReader(w, r.Body, 64<<20), &uploader, func(header []byte) bool {
 		return http.DetectContentType(header) == photoType(name)
 	}); err != nil {
 		var excess *http.MaxBytesError
@@ -243,7 +304,9 @@ func (m *manager) upload(w http.ResponseWriter, r *http.Request) {
 
 var errWrongImage = errors.New("The file does not match its image extension")
 
-func (m *manager) writeAlbumFile(name string, body io.Reader, uploader string, matches func([]byte) bool) error {
+// writeAlbumFile stages a new album file and moves it into place. Photos pass an uploader (possibly
+// empty) to record in their photo info; companion files such as motion clips pass nil.
+func (m *manager) writeAlbumFile(name string, body io.Reader, uploader *string, matches func([]byte) bool) error {
 	if _, err := m.root.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
 		if err == nil {
 			return fs.ErrExist
@@ -277,13 +340,13 @@ func (m *manager) writeAlbumFile(name string, body io.Reader, uploader string, m
 	if err != nil {
 		return err
 	}
-	if validPhoto(name) {
-		if err := m.recordUploader(tmp, name, uploader); err != nil {
+	if uploader != nil {
+		if err := m.recordUploader(tmp, name, *uploader); err != nil {
 			return err
 		}
 	}
 	if err := m.movePhoto(tmp, name); err != nil {
-		if uploader != "" {
+		if uploader != nil && *uploader != "" {
 			return errors.Join(err, m.root.Remove(photoInfoPath(name)))
 		}
 		return err
@@ -365,6 +428,7 @@ func (m *manager) movePhoto(from, to string) error {
 	if err := m.root.Rename(from, to); err != nil {
 		return err
 	}
+	m.invalidateAlbum()
 	if m.thumbs != nil {
 		m.thumbs.remove(to)
 		if !strings.HasPrefix(path.Base(from), ".aqua-upload-") {

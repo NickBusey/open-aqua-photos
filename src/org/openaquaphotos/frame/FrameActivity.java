@@ -3,6 +3,7 @@ package org.openaquaphotos.frame;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.TimePickerDialog;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -25,14 +26,18 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputFilter;
+import android.text.format.DateFormat;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextClock;
@@ -42,7 +47,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -52,7 +56,11 @@ import org.json.JSONObject;
 public final class FrameActivity extends Activity {
     private static final int STORAGE_REQUEST = 1;
     private static final long RESCAN_INTERVAL = 15000L;
+    private static final long CONTROLS_TIMEOUT = 10_000L;
+    private static final String AUTO_SHRINK_INFO = "auto_shrink_info";
+    private static final long WAKE_DURATION = 5 * 60 * 1000L;
     private static final String UPDATE_SETTINGS = "org.openaquaphotos.frame.action.UPDATE_SETTINGS";
+    private static final String CONTROL = "org.openaquaphotos.frame.action.CONTROL";
     private static final int[] DELAYS = {5, 10, 15, 30, 60, 300, 900, 3600, 86400};
     private static final String[] DELAY_LABELS = {
             "5 seconds", "10 seconds", "15 seconds", "30 seconds", "1 minute",
@@ -73,6 +81,8 @@ public final class FrameActivity extends Activity {
     private int pendingIndex;
     private final Runnable advance = () -> move(1);
     private final Runnable rescan = () -> scan(false);
+    private final Runnable scheduleTick = () -> updateSchedule(false);
+    private final Runnable hideControls = () -> setControlsVisible(false);
     private SharedPreferences prefs;
     private RecentPhotos recentPhotos;
     private List<File> newPhotos = Collections.emptyList();
@@ -90,15 +100,19 @@ public final class FrameActivity extends Activity {
     private PhotoInfoOverlay photoInfo;
     private FrameWeather weather;
     private DisplayBrightness brightness;
-    private long shuffleSeed;
+    private View sleepCover;
+    private int displayPhase = -1;
+    private long wakeUntil;
+    private boolean swallowTouch;
     private LinearLayout empty;
     private LinearLayout controls;
     private TextView status;
     private TextView emptyMessage;
-    private Button playButton;
+    private ImageButton playButton;
     private WindowManager overlayWindows;
     private Button wifiReturnButton;
     private List<File> photos = Collections.emptyList();
+    private int photosOrder = -1;
     private int index;
     private int scanId;
     private int loadId;
@@ -106,10 +120,29 @@ public final class FrameActivity extends Activity {
     private boolean active;
     private boolean displayed;
     private boolean loading;
-    private float touchStart;
+    private boolean sleeping;
+    // Home Assistant can turn the screen off until it turns it back on or someone taps the frame.
+    private boolean screenOff;
+    private float swipeStartX;
+    private float swipeStartY;
+    private boolean swiping;
+    private VelocityTracker swipeVelocity;
     private final BroadcastReceiver settingsReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
-            if (!UPDATE_SETTINGS.equals(intent.getAction()) || !isOrderedBroadcast()) return;
+            if (!isOrderedBroadcast()) return;
+            if (CONTROL.equals(intent.getAction())) {
+                // Only the slideshow on screen answers. With none, the frame manager reports it closed.
+                if (!active) return;
+                try {
+                    control(intent.getStringExtra("screen"), intent.getStringExtra("playback"));
+                    setResultCode(RESULT_OK);
+                } catch (IllegalArgumentException error) {
+                    setResultCode(1);
+                    setResultData(error.getMessage());
+                }
+                return;
+            }
+            if (!UPDATE_SETTINGS.equals(intent.getAction())) return;
             try {
                 String payload = intent.getStringExtra("settings");
                 if (payload == null) throw new IllegalArgumentException("Missing slideshow settings.");
@@ -128,17 +161,18 @@ public final class FrameActivity extends Activity {
         prefs = getSharedPreferences("frame", MODE_PRIVATE);
         recentPhotos = new RecentPhotos(getSharedPreferences("recent-photos", MODE_PRIVATE));
         paused = prefs.getBoolean("paused", false);
-        if (!prefs.contains("shuffle_seed")) {
-            prefs.edit().putLong("shuffle_seed", new Random().nextLong()).apply();
-        }
-        shuffleSeed = prefs.getLong("shuffle_seed", 0);
         brightness = new DisplayBrightness(this, getWindow());
         overlayWindows = (WindowManager) getApplicationContext().getSystemService(WINDOW_SERVICE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         setContentView(buildScreen());
-        weather = new FrameWeather(handler, photoInfo::setWeather);
-        registerReceiver(settingsReceiver, new IntentFilter(UPDATE_SETTINGS),
-                android.Manifest.permission.DUMP, null);
+        weather = new FrameWeather(handler, forecast -> {
+            photoInfo.setWeather(forecast);
+            rememberLocation(forecast);
+        });
+        IntentFilter commands = new IntentFilter(UPDATE_SETTINGS);
+        commands.addAction(CONTROL);
+        registerReceiver(settingsReceiver, commands, android.Manifest.permission.DUMP, null);
+        prefs.edit().putBoolean("screen_asleep", false).apply();
         enterFullScreen();
     }
 
@@ -155,8 +189,12 @@ public final class FrameActivity extends Activity {
 
     @Override public void onPause() {
         active = false;
+        setControlsVisible(false);
         updateWeather();
+        handler.removeCallbacks(scheduleTick);
+        displayPhase = -1;
         brightness.stop();
+        prefs.edit().putBoolean("screen_asleep", false).apply();
         stopAlbumObserver();
         stopBell();
         invalidateWork();
@@ -181,6 +219,91 @@ public final class FrameActivity extends Activity {
         motion.stop();
         handler.removeCallbacks(advance);
         handler.removeCallbacks(rescan);
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            // A touch while the screen is off wakes it dimmed, and each touch keeps it awake.
+            long now = System.currentTimeMillis();
+            if (sleeping || now < wakeUntil) wakeUntil = now + WAKE_DURATION;
+            if (sleeping) screenOff = false;
+            swallowTouch = sleeping;
+            if (sleeping) applyBrightness();
+        }
+        boolean swallow = swallowTouch;
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) swallowTouch = false;
+        if (swallow) return true;
+        return swipe(event) || super.dispatchTouchEvent(event);
+    }
+
+    // Horizontal drags anywhere over the photo, including over its overlays, move between photos.
+    private boolean swipe(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            swiping = false;
+            swipeStartX = event.getRawX();
+            swipeStartY = event.getRawY();
+            if (swipeVelocity != null) swipeVelocity.recycle();
+            swipeVelocity = displayed ? VelocityTracker.obtain() : null;
+        }
+        if (swipeVelocity == null) return false;
+        swipeVelocity.addMovement(event);
+        float dx = event.getRawX() - swipeStartX;
+        if (action == MotionEvent.ACTION_MOVE && !swiping) {
+            float dy = event.getRawY() - swipeStartY;
+            int slop = ViewConfiguration.get(this).getScaledTouchSlop();
+            if (Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy) && displayed) {
+                // Taking over the gesture cancels the pending tap so the controls stay as they were.
+                swiping = true;
+                swipeStartX = event.getRawX();
+                dx = 0;
+                MotionEvent cancel = MotionEvent.obtain(event);
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+                cancel.recycle();
+            }
+        }
+        if (!swiping) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) endSwipe();
+            return false;
+        }
+        if (action == MotionEvent.ACTION_MOVE) {
+            image.setTranslationX(dx);
+            motion.setTranslationX(dx);
+        } else if (action == MotionEvent.ACTION_UP) {
+            swipeVelocity.computeCurrentVelocity(1000);
+            float velocity = swipeVelocity.getXVelocity();
+            boolean fling = Math.abs(velocity) > ViewConfiguration.get(this).getScaledMinimumFlingVelocity() * 4
+                    && Math.signum(velocity) == Math.signum(dx);
+            if (Math.abs(dx) > image.getWidth() / 5f || (fling && Math.abs(dx) > dp(24))) {
+                move(dx < 0 ? 1 : -1);
+            } else {
+                resetSwipe();
+            }
+            endSwipe();
+        } else if (action == MotionEvent.ACTION_CANCEL) {
+            resetSwipe();
+            endSwipe();
+        }
+        return true;
+    }
+
+    private void endSwipe() {
+        swiping = false;
+        if (swipeVelocity != null) swipeVelocity.recycle();
+        swipeVelocity = null;
+    }
+
+    private void resetSwipe() {
+        image.animate().translationX(0).setDuration(180).start();
+        motion.animate().translationX(0).setDuration(180).start();
+    }
+
+    private void clearSwipeOffset() {
+        image.setTranslationX(0);
+        motion.animate().cancel();
+        motion.setTranslationX(0);
     }
 
     @Override public void onWindowFocusChanged(boolean focus) {
@@ -210,18 +333,6 @@ public final class FrameActivity extends Activity {
         image = new FramePhotoView(this);
         image.setContentDescription("Current photo");
         image.setOnClickListener(v -> toggleControls());
-        image.setOnTouchListener((v, event) -> {
-            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) touchStart = event.getX();
-            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
-                float delta = event.getX() - touchStart;
-                if (Math.abs(delta) > dp(44)) {
-                    move(delta < 0 ? 1 : -1);
-                } else {
-                    v.performClick();
-                }
-            }
-            return true;
-        });
         root.addView(image, new FrameLayout.LayoutParams(-1, -1));
         motion = new MotionPlayback(this);
         root.addView(motion, new FrameLayout.LayoutParams(-1, -1));
@@ -290,10 +401,10 @@ public final class FrameActivity extends Activity {
         controls.addView(status);
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER);
-        row.addView(button("Previous", () -> move(-1), false));
-        playButton = button("Pause", this::togglePlayback, true);
+        row.addView(playbackButton(R.drawable.ic_skip_previous, "Previous", () -> move(-1), false));
+        playButton = playbackButton(R.drawable.ic_pause, "Pause", this::togglePlayback, true);
         row.addView(playButton);
-        row.addView(button("Next", () -> move(1), false));
+        row.addView(playbackButton(R.drawable.ic_skip_next, "Next", () -> move(1), false));
         row.addView(button("Settings", this::settings, false));
         controls.addView(row);
         FrameLayout.LayoutParams dock = new FrameLayout.LayoutParams(-2, -2,
@@ -308,6 +419,12 @@ public final class FrameActivity extends Activity {
         notification.bottomMargin = dp(26);
         root.addView(newPhotosButton, notification);
         newPhotosButton.setVisibility(View.GONE);
+
+        sleepCover = new View(this);
+        sleepCover.setBackgroundColor(Color.BLACK);
+        sleepCover.setContentDescription("Screen off. Tap to wake.");
+        root.addView(sleepCover, new FrameLayout.LayoutParams(-1, -1));
+        sleepCover.setVisibility(View.GONE);
         return root;
     }
 
@@ -334,6 +451,25 @@ public final class FrameActivity extends Activity {
         layout.setMargins(dp(4), dp(4), dp(4), dp(4));
         view.setLayoutParams(layout);
         view.setOnClickListener(v -> action.run());
+        return view;
+    }
+
+    private ImageButton playbackButton(int icon, String label, Runnable action, boolean primary) {
+        ImageButton view = new ImageButton(this);
+        view.setImageResource(icon);
+        view.setContentDescription(label);
+        view.setColorFilter(primary ? BACKGROUND : PAPER);
+        view.setScaleType(ImageButton.ScaleType.CENTER);
+        view.setPadding(0, 0, 0, 0);
+        view.setBackground(panel(primary ? ACCENT : 0xff2c3a33, 12));
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(dp(68), dp(46));
+        layout.setMargins(dp(4), dp(4), dp(4), dp(4));
+        view.setLayoutParams(layout);
+        view.setFocusable(true);
+        view.setOnClickListener(v -> {
+            restartControlsTimeout();
+            action.run();
+        });
         return view;
     }
 
@@ -380,11 +516,13 @@ public final class FrameActivity extends Activity {
         File selected = folder();
         watchAlbum(selected);
         int order = prefs.getInt("album_order", AlbumOrder.FOLDER_ORDER);
+        List<File> playing = order == photosOrder ? photos : Collections.emptyList();
         scanWorker.execute(() -> {
             List<File> result = PhotoLibrary.scan(selected);
-            AlbumOrder.apply(result, order, shuffleSeed);
+            AlbumOrder.apply(result, order, playing);
             handler.post(() -> {
                 if (!active || ticket != scanId) return;
+                photosOrder = order;
                 updateAlbum(result);
                 if (selected.isDirectory() && selected.canRead()) {
                     RecentPhotos.Snapshot arrivals = recentPhotos.update(selected, result);
@@ -434,7 +572,7 @@ public final class FrameActivity extends Activity {
             newPhotosButton.setText(count + (count == 1 ? " new photo" : " new photos"));
             if (bellPending) {
                 bellPending = false;
-                playBell();
+                if (!sleeping) playBell();
             }
         }
     }
@@ -491,7 +629,7 @@ public final class FrameActivity extends Activity {
             index = 0;
             displayed = false;
             clearPhoto();
-            controls.setVisibility(View.GONE);
+            setControlsVisible(false);
             empty.setVisibility(View.VISIBLE);
             updateEmpty();
             scheduleSlide();
@@ -575,7 +713,7 @@ public final class FrameActivity extends Activity {
             preloadNeighbors();
         } else {
             clearPhoto();
-            controls.setVisibility(View.GONE);
+            setControlsVisible(false);
             empty.setVisibility(View.VISIBLE);
             updateEmpty();
         }
@@ -597,6 +735,7 @@ public final class FrameActivity extends Activity {
 
     private void displayPhoto(Bitmap bitmap) {
         image.animate().cancel();
+        clearSwipeOffset();
         boolean fade = prefs.getBoolean("fade", false) && image.getPhoto() != null;
         previousImage.setPhoto(fade ? image.getPhoto() : null);
         image.setAlpha(fade ? 0f : 1f);
@@ -611,6 +750,7 @@ public final class FrameActivity extends Activity {
         displayedMotion = null;
         motion.stop();
         image.animate().cancel();
+        clearSwipeOffset();
         image.setAlpha(1f);
         image.setPhoto(null);
         previousImage.setPhoto(null);
@@ -631,15 +771,30 @@ public final class FrameActivity extends Activity {
     private void toggleControls() {
         if (displayed) {
             refreshControls();
-            controls.setVisibility(controls.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
-            updateRecentButton();
-            updateClock();
+            setControlsVisible(controls.getVisibility() != View.VISIBLE);
         }
+    }
+
+    private void setControlsVisible(boolean visible) {
+        controls.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (visible) {
+            restartControlsTimeout();
+        } else {
+            handler.removeCallbacks(hideControls);
+        }
+        updateRecentButton();
+        updateClock();
+    }
+
+    private void restartControlsTimeout() {
+        handler.removeCallbacks(hideControls);
+        handler.postDelayed(hideControls, CONTROLS_TIMEOUT);
     }
 
     private void refreshControls() {
         status.setText((index + 1) + " / " + photos.size());
-        playButton.setText(paused ? "Play" : "Pause");
+        playButton.setImageResource(paused ? R.drawable.ic_play : R.drawable.ic_pause);
+        playButton.setContentDescription(paused ? "Play" : "Pause");
         updateClock();
     }
 
@@ -648,14 +803,16 @@ public final class FrameActivity extends Activity {
         boolean showInfo = prefs.getBoolean("show_info", true);
         clock.setVisibility(showingPhoto && !showInfo && prefs.getBoolean("show_clock", false)
                 ? View.VISIBLE : View.GONE);
-        photoInfo.setVisibility(showingPhoto && showInfo ? View.VISIBLE : View.GONE);
+        photoInfo.setAutoShrink(prefs.getBoolean(AUTO_SHRINK_INFO, true));
+        photoInfo.setVisibility(showingPhoto && showInfo && !sleeping ? View.VISIBLE : View.GONE);
     }
 
     private void updateWeather() {
         boolean daily = prefs.getBoolean("show_daily_forecast", false);
         boolean hourly = prefs.getBoolean("show_hourly_forecast", false);
         photoInfo.setForecastOptions(daily, hourly);
-        weather.configure(active && prefs.getBoolean("show_info", true),
+        // The display schedule also needs the weather location's coordinates.
+        weather.configure(active && (prefs.getBoolean("show_info", true) || prefs.getBoolean("schedule", false)),
                 prefs.getString("weather_location", ""), daily, hourly);
     }
 
@@ -672,14 +829,15 @@ public final class FrameActivity extends Activity {
     }
 
     private void resumeMotion() {
-        if (active && displayedMotion != null && !loading && !paused && recentPanel == null) {
+        if (active && displayedMotion != null && !loading && !paused && !sleeping && recentPanel == null) {
             motion.show(displayedMotion);
         }
     }
 
     private void scheduleSlide() {
         handler.removeCallbacks(advance);
-        if (active && displayed && !loading && !paused && recentPanel == null && photos.size() > 1) {
+        if (active && displayed && !loading && !paused && !sleeping && recentPanel == null
+                && photos.size() > 1) {
             handler.postDelayed(advance, 1000L * prefs.getInt("seconds", 15));
         }
     }
@@ -746,8 +904,7 @@ public final class FrameActivity extends Activity {
         displayed = false;
         index = 0;
         clearPhoto();
-        controls.setVisibility(View.GONE);
-        updateRecentButton();
+        setControlsVisible(false);
         empty.setVisibility(View.VISIBLE);
         emptyMessage.setText("Opening photo folder…");
         scan(false);
@@ -766,6 +923,29 @@ public final class FrameActivity extends Activity {
         boolean hourly = settings.optBoolean("showHourlyForecast", prefs.getBoolean("show_hourly_forecast", false));
         int mode = settingOption(settings.getString("brightnessMode"), "system", "manual", "ambient");
         int percent = settings.getInt("brightnessPercent");
+        boolean schedule = settings.optBoolean("scheduleEnabled", prefs.getBoolean("schedule", false));
+        int scheduleOff = settings.has("scheduleOff") ? DisplaySchedule.parse(settings.getString("scheduleOff"))
+                : prefs.getInt("schedule_off", DisplaySchedule.DEFAULT_OFF);
+        int scheduleOn = settings.has("scheduleOn") ? DisplaySchedule.parse(settings.getString("scheduleOn"))
+                : prefs.getInt("schedule_on", DisplaySchedule.DEFAULT_ON);
+        int dim = settings.optInt("dimPercent", prefs.getInt("dim_percent", DisplaySchedule.DEFAULT_DIM_PERCENT));
+        // The frame manager connects to Home Assistant. The slideshow only stores its broker settings.
+        boolean mqtt = settings.optBoolean("mqttEnabled", prefs.getBoolean("mqtt_enabled", false));
+        String mqttHost = settings.optString("mqttHost", prefs.getString("mqtt_host", "")).trim();
+        int mqttPort = settings.optInt("mqttPort", prefs.getInt("mqtt_port", 1883));
+        String mqttUsername = settings.optString("mqttUsername", prefs.getString("mqtt_username", "")).trim();
+        String mqttPassword = mqttUsername.isEmpty() ? ""
+                : settings.optString("mqttPassword", prefs.getString("mqtt_password", ""));
+        if (mqttPort < 1 || mqttPort > 65535 || (mqtt && mqttHost.isEmpty())
+                || !mqttHost.matches("[A-Za-z0-9.:\\-]*")) {
+            throw new IllegalArgumentException("Enter a valid MQTT broker address and port.");
+        }
+        if (scheduleOff == scheduleOn) {
+            throw new IllegalArgumentException("Choose different times to turn the screen off and on.");
+        }
+        if (dim < DisplayBrightness.MIN_PERCENT || dim > 100) {
+            throw new IllegalArgumentException("Invalid night brightness.");
+        }
         boolean validDelay = false;
         for (int delay : DELAYS) validDelay |= seconds == delay;
         if (!validDelay || percent < DisplayBrightness.MIN_PERCENT || percent > 100) {
@@ -779,17 +959,17 @@ public final class FrameActivity extends Activity {
         if (changeFolder && !isSharedFolder(new File(path))) {
             throw new IllegalArgumentException("Choose a readable folder on the frame’s shared storage.");
         }
-        if (mode == DisplayBrightness.AMBIENT && !brightness.hasLightSensor()
-                && prefs.getInt("brightness_mode", DisplayBrightness.SYSTEM) != mode) {
-            throw new IllegalArgumentException("This frame does not have an ambient light sensor.");
-        }
         boolean changeOrder = prefs.getInt("album_order", AlbumOrder.FOLDER_ORDER) != order;
         SharedPreferences.Editor edit = prefs.edit().putString("folder", path)
                 .putInt("seconds", seconds).putInt("album_order", order).putBoolean("fade", fade)
                 .putBoolean("fill", fill).putBoolean("show_clock", showClock)
                 .putBoolean("show_info", showInfo).putString("weather_location", weatherLocation)
                 .putBoolean("show_daily_forecast", daily).putBoolean("show_hourly_forecast", hourly)
-                .putInt("brightness_mode", mode).putInt("brightness_percent", percent);
+                .putInt("brightness_mode", mode).putInt("brightness_percent", percent)
+                .putBoolean("schedule", schedule).putInt("schedule_off", scheduleOff)
+                .putInt("schedule_on", scheduleOn).putInt("dim_percent", dim)
+                .putBoolean("mqtt_enabled", mqtt).putString("mqtt_host", mqttHost).putInt("mqtt_port", mqttPort)
+                .putString("mqtt_username", mqttUsername).putString("mqtt_password", mqttPassword);
         if (changeFolder) edit.remove("current");
         if (!edit.commit()) throw new IOException("Could not save slideshow preferences");
         applyScale();
@@ -821,11 +1001,13 @@ public final class FrameActivity extends Activity {
     }
 
     private void settings() {
+        restartControlsTimeout();
         String[] items = {"Wi-Fi", "Photo folder", "Time per photo", "Slideshow order", "Transition",
-                "Fit or fill", "Info overlay", "Weather", "Separate clock", "Screen brightness", "Refresh photos"};
+                "Fit or fill", "Info overlay", "Auto shrink info overlay", "Weather", "Separate clock",
+                "Screen brightness", "Display schedule", "Refresh photos"};
         Runnable[] actions = {this::openWifi, this::chooseFolder, this::chooseDelay, this::chooseOrder,
-                this::chooseTransition, this::chooseScale, this::chooseInfo, this::chooseWeather, this::chooseClock,
-                this::chooseBrightness, () -> scan(false)};
+                this::chooseTransition, this::chooseScale, this::chooseInfo, this::chooseAutoShrinkInfo,
+                this::chooseWeather, this::chooseClock, this::chooseBrightness, this::chooseSchedule, () -> scan(false)};
         new AlertDialog.Builder(this).setTitle("Slideshow settings")
                 .setItems(items, (dialog, which) -> actions[which].run())
                 .setNegativeButton("Done", null).show();
@@ -914,6 +1096,10 @@ public final class FrameActivity extends Activity {
         chooseToggle("Info overlay", "Hide", "Show", "show_info", true);
     }
 
+    private void chooseAutoShrinkInfo() {
+        chooseToggle("Auto shrink info overlay", "Off", "On", AUTO_SHRINK_INFO, true);
+    }
+
     private void chooseWeather() {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -954,15 +1140,153 @@ public final class FrameActivity extends Activity {
     }
 
     private void applyBrightness() {
-        brightness.start(prefs.getInt("brightness_mode", DisplayBrightness.SYSTEM),
-                prefs.getInt("brightness_percent", 70));
+        updateSchedule(true);
+    }
+
+    // Re-applies brightness only when the schedule phase changes, so the ambient sensor
+    // is not restarted every minute.
+    private void updateSchedule(boolean force) {
+        handler.removeCallbacks(scheduleTick);
+        if (!active) return;
+        int phase = DisplaySchedule.FULL;
+        if (prefs.getBoolean("schedule", false)) {
+            long now = System.currentTimeMillis();
+            double latitude = Double.NaN;
+            double longitude = Double.NaN;
+            if (prefs.getString("weather_location", "").equals(prefs.getString("sun_location", null))) {
+                latitude = prefs.getFloat("sun_latitude", Float.NaN);
+                longitude = prefs.getFloat("sun_longitude", Float.NaN);
+            }
+            phase = DisplaySchedule.phase(now, prefs.getInt("schedule_off", DisplaySchedule.DEFAULT_OFF),
+                    prefs.getInt("schedule_on", DisplaySchedule.DEFAULT_ON), latitude, longitude);
+            if (phase == DisplaySchedule.OFF && now < wakeUntil) phase = DisplaySchedule.DIM;
+            handler.postDelayed(scheduleTick, 60000L - now % 60000L);
+        }
+        // Night mode is the schedule dimming or turning off the screen, whatever a manual
+        // screen command does, so the management app can show it.
+        boolean night = phase != DisplaySchedule.FULL;
+        if (prefs.getBoolean("night_mode", false) != night) {
+            prefs.edit().putBoolean("night_mode", night).apply();
+        }
+        if (screenOff) phase = DisplaySchedule.OFF;
+        if (!force && phase == displayPhase) return;
+        displayPhase = phase;
+        setSleeping(phase == DisplaySchedule.OFF);
+        if (prefs.getBoolean("screen_asleep", false) != sleeping) {
+            prefs.edit().putBoolean("screen_asleep", sleeping).apply();
+        }
+        int mode = prefs.getInt("brightness_mode", DisplayBrightness.AMBIENT);
+        int percent = prefs.getInt("brightness_percent", 70);
+        if (phase == DisplaySchedule.OFF) {
+            brightness.off();
+        } else if (phase == DisplaySchedule.DIM) {
+            int dim = prefs.getInt("dim_percent", DisplaySchedule.DEFAULT_DIM_PERCENT);
+            brightness.start(DisplayBrightness.MANUAL, mode == DisplayBrightness.MANUAL ? Math.min(dim, percent) : dim);
+        } else {
+            brightness.start(mode, percent);
+        }
+    }
+
+    private void control(String screen, String playback) {
+        if ("off".equals(screen) || "on".equals(screen)) {
+            screenOff = "off".equals(screen);
+            // Turning the screen on during scheduled off hours wakes it as a tap would.
+            wakeUntil = screenOff ? 0 : System.currentTimeMillis() + WAKE_DURATION;
+            applyBrightness();
+        } else if (screen != null) {
+            throw new IllegalArgumentException("Unknown screen command.");
+        }
+        if ("next".equals(playback) || "previous".equals(playback)) {
+            move("next".equals(playback) ? 1 : -1);
+        } else if ("play".equals(playback) || "pause".equals(playback)) {
+            if (paused != "pause".equals(playback)) togglePlayback();
+        } else if (playback != null) {
+            throw new IllegalArgumentException("Unknown playback command.");
+        }
+    }
+
+    private void setSleeping(boolean sleep) {
+        if (sleeping == sleep) return;
+        sleeping = sleep;
+        sleepCover.setVisibility(sleep ? View.VISIBLE : View.GONE);
+        if (sleep) {
+            setControlsVisible(false);
+            motion.stop();
+            handler.removeCallbacks(advance);
+        } else {
+            updateClock();
+            resumeMotion();
+            scheduleSlide();
+        }
+    }
+
+    private void rememberLocation(WeatherForecast forecast) {
+        if (!Double.isFinite(forecast.latitude) || !Double.isFinite(forecast.longitude)) return;
+        prefs.edit().putString("sun_location", prefs.getString("weather_location", ""))
+                .putFloat("sun_latitude", (float) forecast.latitude)
+                .putFloat("sun_longitude", (float) forecast.longitude).apply();
+        updateSchedule(false);
+    }
+
+    private void chooseSchedule() {
+        int[] times = {prefs.getInt("schedule_off", DisplaySchedule.DEFAULT_OFF),
+                prefs.getInt("schedule_on", DisplaySchedule.DEFAULT_ON)};
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(22), 0, dp(22), 0);
+        CheckBox enabled = new CheckBox(this);
+        enabled.setText("Use display schedule");
+        enabled.setChecked(prefs.getBoolean("schedule", false));
+        content.addView(enabled);
+        String[] labels = {"Screen off at ", "Screen on at "};
+        for (int i = 0; i < times.length; i++) {
+            int which = i;
+            Button time = new Button(this);
+            time.setAllCaps(false);
+            time.setText(labels[which] + DisplaySchedule.format(times[which]));
+            time.setOnClickListener(v -> new TimePickerDialog(this, (picker, hour, minute) -> {
+                times[which] = hour * 60 + minute;
+                time.setText(labels[which] + DisplaySchedule.format(times[which]));
+            }, times[which] / 60, times[which] % 60, DateFormat.is24HourFormat(this)).show());
+            content.addView(time);
+        }
+        int start = prefs.getInt("dim_percent", DisplaySchedule.DEFAULT_DIM_PERCENT);
+        TextView value = label("Brightness after sunset: " + start + "%", 15, PAPER);
+        value.setPadding(0, dp(12), 0, 0);
+        content.addView(value);
+        SeekBar slider = new SeekBar(this);
+        slider.setMax(100 - DisplayBrightness.MIN_PERCENT);
+        slider.setProgress(start - DisplayBrightness.MIN_PERCENT);
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                value.setText("Brightness after sunset: " + (progress + DisplayBrightness.MIN_PERCENT) + "%");
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        content.addView(slider);
+        new AlertDialog.Builder(this).setTitle("Display schedule")
+                .setMessage("Dims after sunset at the weather location, turns off overnight, "
+                        + "and returns to full brightness after sunrise. Tap the dark screen to wake it.")
+                .setView(content).setPositiveButton("Save", (dialog, which) -> {
+                    if (times[0] == times[1]) {
+                        new AlertDialog.Builder(this)
+                                .setMessage("Choose different times to turn the screen off and on.")
+                                .setPositiveButton("OK", null).show();
+                        return;
+                    }
+                    prefs.edit().putBoolean("schedule", enabled.isChecked())
+                            .putInt("schedule_off", times[0]).putInt("schedule_on", times[1])
+                            .putInt("dim_percent", slider.getProgress() + DisplayBrightness.MIN_PERCENT).apply();
+                    updateWeather();
+                    applyBrightness();
+                }).setNegativeButton("Cancel", null).show();
     }
 
     private void chooseBrightness() {
-        String[] modes = brightness.hasLightSensor()
-                ? new String[] {"System default", "Manual", "Ambient light"}
-                : new String[] {"System default", "Manual"};
-        int selected = prefs.getInt("brightness_mode", DisplayBrightness.SYSTEM);
+        String[] modes = {"System default", "Manual", brightness.hasLightSensor()
+                ? "Ambient light" : "Ambient light (uses system brightness)"};
+        int selected = prefs.getInt("brightness_mode", DisplayBrightness.AMBIENT);
         new AlertDialog.Builder(this).setTitle("Screen brightness")
                 .setSingleChoiceItems(modes, selected < modes.length ? selected : 0,
                         (dialog, which) -> {

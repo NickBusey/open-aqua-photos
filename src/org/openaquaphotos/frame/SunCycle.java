@@ -10,10 +10,10 @@ import org.json.JSONObject;
 
 final class SunCycle {
     static final SunCycle EMPTY = new SunCycle(Collections.emptyList());
-    private final List<Day> days;
+    final List<Day> days;
 
     private SunCycle(List<Day> days) {
-        this.days = days;
+        this.days = Collections.unmodifiableList(days);
     }
 
     static SunCycle parse(JSONObject daily, double latitude, TimeZone zone) {
@@ -64,10 +64,7 @@ final class SunCycle {
         if (!Double.isFinite(latitude) || Math.abs(latitude) >= 90) return 0;
         double gamma = 2 * Math.PI * (date.get(Calendar.DAY_OF_YEAR) - 1)
                 / date.getActualMaximum(Calendar.DAY_OF_YEAR);
-        // NOAA's fractional-year approximation for solar declination.
-        double declination = 0.006918 - 0.399912 * Math.cos(gamma) + 0.070257 * Math.sin(gamma)
-                - 0.006758 * Math.cos(2 * gamma) + 0.000907 * Math.sin(2 * gamma)
-                - 0.002697 * Math.cos(3 * gamma) + 0.00148 * Math.sin(3 * gamma);
+        double declination = declination(gamma);
         double lat = Math.toRadians(latitude);
         double offset = Math.sin(lat) * Math.sin(declination);
         double radius = Math.cos(lat) * Math.cos(declination);
@@ -75,6 +72,13 @@ final class SunCycle {
         double civil = Math.acos((Math.cos(Math.toRadians(96)) - offset) / radius);
         double seconds = (civil - horizon) * 86400 / (2 * Math.PI);
         return Double.isFinite(seconds) && seconds > 0 ? Math.round(seconds) : 0;
+    }
+
+    // NOAA's fractional-year approximation for solar declination.
+    static double declination(double gamma) {
+        return 0.006918 - 0.399912 * Math.cos(gamma) + 0.070257 * Math.sin(gamma)
+                - 0.006758 * Math.cos(2 * gamma) + 0.000907 * Math.sin(2 * gamma)
+                - 0.002697 * Math.cos(3 * gamma) + 0.00148 * Math.sin(3 * gamma);
     }
 
     static final class Day {

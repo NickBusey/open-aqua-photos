@@ -8,13 +8,13 @@
   } = $props();
 
   type Photo = { path: string; name: string; previewUrl?: string; previewData?: string };
-  let pageSize = $state(12);
+  let pageSize = $state(10);
   let loading = $state(false);
   let error = $state('');
   let photos = $state<Photo[]>([]);
   let total = $state(0);
   let offset = $state(0);
-  let request = $state({ offset: 0, limit: 12 });
+  let request = $state({ offset: 0, limit: 10 });
   let albumLoaded = $state(false);
   let failures = $state<Record<string, boolean>>({});
   let failed = $derived(photos.some(photo => failures[photo.path]));

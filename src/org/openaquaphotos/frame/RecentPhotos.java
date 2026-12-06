@@ -10,6 +10,8 @@ import java.util.List;
 import java.util.Set;
 
 final class RecentPhotos {
+    // Covers filesystems that truncate modification times to whole seconds.
+    private static final long TIMESTAMP_SLACK_MS = 1000L;
     private final SharedPreferences prefs;
 
     RecentPhotos(SharedPreferences prefs) {
@@ -19,6 +21,9 @@ final class RecentPhotos {
     Snapshot update(File folder, List<File> photos) {
         String seenKey = "seen:" + folder.getPath();
         String unreadKey = "unread:" + folder.getPath();
+        String scannedKey = "scanned:" + folder.getPath();
+        long scannedAt = System.currentTimeMillis();
+        long previousScan = prefs.getLong(scannedKey, 0) - TIMESTAMP_SLACK_MS;
         Set<String> seen = prefs.getStringSet(seenKey, null);
         Set<String> priorUnread = prefs.getStringSet(unreadKey, Collections.emptySet());
         Set<String> current = new HashSet<>();
@@ -28,7 +33,8 @@ final class RecentPhotos {
         for (File photo : photos) {
             String path = photo.getPath();
             current.add(path);
-            boolean isNew = seen != null && !seen.contains(path);
+            // Renames and Trash restores keep the old modification time, so they are not new arrivals.
+            boolean isNew = seen != null && !seen.contains(path) && photo.lastModified() >= previousScan;
             if (isNew || priorUnread.contains(path)) {
                 added.add(photo);
                 unread.add(path);
@@ -36,7 +42,8 @@ final class RecentPhotos {
             newArrival |= isNew;
         }
         if (!current.equals(seen) || !unread.equals(priorUnread)) {
-            prefs.edit().putStringSet(seenKey, current).putStringSet(unreadKey, unread).apply();
+            prefs.edit().putStringSet(seenKey, current).putStringSet(unreadKey, unread)
+                    .putLong(scannedKey, scannedAt).apply();
         }
         added.sort(Comparator.comparingLong(File::lastModified).reversed().thenComparing(File::getName));
         return new Snapshot(added, newArrival);

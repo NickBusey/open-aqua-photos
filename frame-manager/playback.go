@@ -33,6 +33,8 @@ type frameRendering struct {
 type playbackPreferences struct {
 	Current  string        `json:"current"`
 	Paused   bool          `json:"paused"`
+	Asleep   bool          `json:"asleep"`
+	Night    bool          `json:"night"`
 	Settings frameSettings `json:"settings"`
 	frameRendering
 }
@@ -41,13 +43,21 @@ type playbackView struct {
 	Available bool   `json:"available"`
 	Paused    bool   `json:"paused"`
 	Path      string `json:"path,omitempty"`
+	Asleep    bool   `json:"asleep,omitempty"`
+	Night     bool   `json:"night,omitempty"`
 	frameRendering
 }
 
 type framePlayback struct {
-	stateFile string
-	controls  sync.Mutex
+	stateFile  string
+	controls   sync.Mutex
+	foreground sync.Mutex
+	checkedAt  time.Time
+	active     bool
 }
+
+// Status polls from every open client share one dumpsys run within this window.
+const foregroundCacheAge = 5 * time.Second
 
 func parsePlaybackPreferences(data []byte) (playbackPreferences, error) {
 	var document struct {
@@ -70,8 +80,26 @@ func parsePlaybackPreferences(data []byte) (playbackPreferences, error) {
 		return state, err
 	}
 	for _, entry := range document.Strings {
-		if entry.Name == "weather_location" && validDisplayText(entry.Value, 100) {
-			state.Settings.WeatherLocation = entry.Value
+		switch entry.Name {
+		case "weather_location":
+			if validDisplayText(entry.Value, 100) {
+				state.Settings.WeatherLocation = entry.Value
+			}
+			continue
+		case "mqtt_username":
+			if validDisplayText(entry.Value, 100) {
+				state.Settings.MQTTUsername = entry.Value
+			}
+			continue
+		case "mqtt_host":
+			if validBrokerHost(entry.Value) {
+				state.Settings.MQTTHost = entry.Value
+			}
+			continue
+		case "mqtt_password":
+			if validDisplayText(entry.Value, 200) {
+				state.Settings.MQTTPassword = entry.Value
+			}
 			continue
 		}
 		if !filepath.IsAbs(entry.Value) {
@@ -105,6 +133,14 @@ func parsePlaybackPreferences(data []byte) (playbackPreferences, error) {
 			state.Settings.ShowDailyForecast = entry.Value
 		case "show_hourly_forecast":
 			state.Settings.ShowHourlyForecast = entry.Value
+		case "schedule":
+			state.Settings.ScheduleEnabled = entry.Value
+		case "mqtt_enabled":
+			state.Settings.MQTTEnabled = entry.Value
+		case "screen_asleep":
+			state.Asleep = entry.Value
+		case "night_mode":
+			state.Night = entry.Value
 		}
 	}
 	for _, entry := range document.Integers {
@@ -136,6 +172,20 @@ func parsePlaybackPreferences(data []byte) (playbackPreferences, error) {
 			}
 		case "brightness_percent":
 			state.Settings.BrightnessPercent = min(100, max(8, entry.Value))
+		case "schedule_off":
+			if entry.Value < 24*60 {
+				state.Settings.ScheduleOff = scheduleTime(entry.Value)
+			}
+		case "schedule_on":
+			if entry.Value < 24*60 {
+				state.Settings.ScheduleOn = scheduleTime(entry.Value)
+			}
+		case "dim_percent":
+			state.Settings.DimPercent = min(100, max(8, entry.Value))
+		case "mqtt_port":
+			if entry.Value >= 1 && entry.Value <= 65535 {
+				state.Settings.MQTTPort = entry.Value
+			}
 		}
 	}
 	return state, nil
@@ -204,7 +254,22 @@ func framePlayerForeground(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-func (m *manager) playbackView(ctx context.Context) (playbackView, error) {
+func (p *framePlayback) playerForeground(ctx context.Context, maxAge time.Duration) (bool, error) {
+	p.foreground.Lock()
+	defer p.foreground.Unlock()
+	if !p.checkedAt.IsZero() && time.Since(p.checkedAt) < maxAge {
+		return p.active, nil
+	}
+	active, err := framePlayerForeground(ctx)
+	if err != nil {
+		p.checkedAt = time.Time{}
+		return false, err
+	}
+	p.checkedAt, p.active = time.Now(), active
+	return active, nil
+}
+
+func (m *manager) playbackView(ctx context.Context, maxAge time.Duration) (playbackView, error) {
 	if m.playback == nil {
 		return playbackView{}, nil
 	}
@@ -223,11 +288,12 @@ func (m *manager) playbackView(ctx context.Context) (playbackView, error) {
 	if state.Current == "" {
 		return view, nil
 	}
-	active, err := framePlayerForeground(ctx)
+	active, err := m.playback.playerForeground(ctx, maxAge)
 	if err != nil || !active {
 		return view, err
 	}
 	view.Available, view.Paused = true, state.Paused
+	view.Asleep, view.Night = state.Asleep, state.Night
 	if relative, err := filepath.Rel(m.root.Name(), state.Current); err == nil && validPhoto(relative) {
 		view.Path = relative
 	}
@@ -235,7 +301,7 @@ func (m *manager) playbackView(ctx context.Context) (playbackView, error) {
 }
 
 func (m *manager) readPlayback(w http.ResponseWriter, r *http.Request) {
-	state, err := m.playbackView(r.Context())
+	state, err := m.playbackView(r.Context(), foregroundCacheAge)
 	if err != nil {
 		http.Error(w, "Could not read the frame slideshow", http.StatusServiceUnavailable)
 		return
@@ -264,7 +330,7 @@ func (m *manager) controlPlayback(w http.ResponseWriter, r *http.Request) {
 	defer m.playback.controls.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
 	defer cancel()
-	state, err := m.playbackView(ctx)
+	state, err := m.playbackView(ctx, 0)
 	if err != nil || !state.Available {
 		http.Error(w, "Open Aqua Photos on the frame to control the slideshow", http.StatusConflict)
 		return

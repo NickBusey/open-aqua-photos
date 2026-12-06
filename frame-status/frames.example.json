@@ -1,12 +1,12 @@
 [
   {
-    "name": "Living room",
-    "host": "aqua-living-room",
-    "sshConfig": "~/.ssh/aqua-living-room.conf",
-    "apiUrl": "https://aqua-living-room.example.net:8787",
-    "apiFallbackUrl": "https://192.168.1.20:8787",
-    "apiTokenFile": "~/.config/open-aqua-photos/aqua-living-room/manager-token",
-    "apiCaFile": "~/.config/open-aqua-photos/aqua-living-room/manager-ca.crt"
+    "name": "Example frame",
+    "host": "aqua-frame-one",
+    "sshConfig": "~/.ssh/aqua-frame-one.conf",
+    "apiUrl": "https://aqua-frame-one.example.net:8787",
+    "apiFallbackUrl": "https://192.0.2.20:8787",
+    "apiTokenFile": "~/.config/open-aqua-photos/aqua-frame-one/manager-token",
+    "apiCaFile": "~/.config/open-aqua-photos/aqua-frame-one/manager-ca.crt"
   },
-  { "name": "Kitchen", "host": "aqua-kitchen", "sshConfig": "~/.ssh/aqua-kitchen.conf" }
+  { "name": "Second frame", "host": "aqua-frame-two", "sshConfig": "~/.ssh/aqua-frame-two.conf" }
 ]

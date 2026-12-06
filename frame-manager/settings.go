@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -29,6 +31,17 @@ type frameSettings struct {
 	ShowHourlyForecast bool   `json:"showHourlyForecast"`
 	BrightnessMode     string `json:"brightnessMode"`
 	BrightnessPercent  int    `json:"brightnessPercent"`
+	ScheduleEnabled    bool   `json:"scheduleEnabled"`
+	ScheduleOff        string `json:"scheduleOff"`
+	ScheduleOn         string `json:"scheduleOn"`
+	DimPercent         int    `json:"dimPercent"`
+	MQTTEnabled        bool   `json:"mqttEnabled"`
+	MQTTHost           string `json:"mqttHost"`
+	MQTTPort           int    `json:"mqttPort"`
+	MQTTUsername       string `json:"mqttUsername"`
+	// The broker password reaches clients only as MQTTPasswordSaved.
+	MQTTPassword      string `json:"mqttPassword,omitempty"`
+	MQTTPasswordSaved bool   `json:"mqttPasswordSaved,omitempty"`
 }
 
 func defaultFrameSettings() frameSettings {
@@ -37,7 +50,9 @@ func defaultFrameSettings() frameSettings {
 		Folder: "/storage/emulated/0/Pictures/AquaFrame", Seconds: 15,
 		Order: "folder", Transition: "instant", Display: "fit",
 		ShowInfo:       true,
-		BrightnessMode: "system", BrightnessPercent: 70,
+		BrightnessMode: "ambient", BrightnessPercent: 70,
+		ScheduleOff: "21:00", ScheduleOn: "06:00", DimPercent: 20,
+		MQTTPort: 1883,
 	}
 }
 
@@ -53,9 +68,16 @@ func (m *manager) currentSettings() (frameSettings, bool) {
 	return snapshot.Settings, ok
 }
 
+// publicSettings hides the broker password from API responses.
+func publicSettings(settings frameSettings) frameSettings {
+	settings.MQTTPasswordSaved = settings.MQTTPassword != ""
+	settings.MQTTPassword = ""
+	return settings
+}
+
 func (m *manager) readSettings(w http.ResponseWriter, _ *http.Request) {
 	if settings, ok := m.currentSettings(); ok {
-		sendJSON(w, settings)
+		sendJSON(w, publicSettings(settings))
 		return
 	}
 	http.Error(w, "Slideshow settings are unavailable. Open Aqua Photos on the frame.", http.StatusServiceUnavailable)
@@ -69,6 +91,15 @@ func decodeSettings(body io.Reader, existing frameSettings) (frameSettings, bool
 		WeatherLocation    *string `json:"weatherLocation"`
 		ShowDailyForecast  *bool   `json:"showDailyForecast"`
 		ShowHourlyForecast *bool   `json:"showHourlyForecast"`
+		ScheduleEnabled    *bool   `json:"scheduleEnabled"`
+		ScheduleOff        *string `json:"scheduleOff"`
+		ScheduleOn         *string `json:"scheduleOn"`
+		DimPercent         *int    `json:"dimPercent"`
+		MQTTEnabled        *bool   `json:"mqttEnabled"`
+		MQTTHost           *string `json:"mqttHost"`
+		MQTTPort           *int    `json:"mqttPort"`
+		MQTTUsername       *string `json:"mqttUsername"`
+		MQTTPassword       *string `json:"mqttPassword"`
 	}
 	decoder := json.NewDecoder(body)
 	decoder.DisallowUnknownFields()
@@ -81,6 +112,16 @@ func decodeSettings(body io.Reader, existing frameSettings) (frameSettings, bool
 	settings.WeatherLocation = existing.WeatherLocation
 	settings.ShowDailyForecast = existing.ShowDailyForecast
 	settings.ShowHourlyForecast = existing.ShowHourlyForecast
+	settings.ScheduleEnabled = existing.ScheduleEnabled
+	settings.ScheduleOff = existing.ScheduleOff
+	settings.ScheduleOn = existing.ScheduleOn
+	settings.DimPercent = existing.DimPercent
+	settings.MQTTEnabled = existing.MQTTEnabled
+	settings.MQTTHost = existing.MQTTHost
+	settings.MQTTPort = existing.MQTTPort
+	settings.MQTTUsername = existing.MQTTUsername
+	settings.MQTTPassword = existing.MQTTPassword
+	settings.MQTTPasswordSaved = false
 	if update.ShowInfo != nil {
 		settings.ShowInfo = *update.ShowInfo
 	}
@@ -93,6 +134,37 @@ func decodeSettings(body io.Reader, existing frameSettings) (frameSettings, bool
 	if update.ShowHourlyForecast != nil {
 		settings.ShowHourlyForecast = *update.ShowHourlyForecast
 	}
+	if update.ScheduleEnabled != nil {
+		settings.ScheduleEnabled = *update.ScheduleEnabled
+	}
+	if update.ScheduleOff != nil {
+		settings.ScheduleOff = *update.ScheduleOff
+	}
+	if update.ScheduleOn != nil {
+		settings.ScheduleOn = *update.ScheduleOn
+	}
+	if update.DimPercent != nil {
+		settings.DimPercent = *update.DimPercent
+	}
+	if update.MQTTEnabled != nil {
+		settings.MQTTEnabled = *update.MQTTEnabled
+	}
+	if update.MQTTHost != nil {
+		settings.MQTTHost = strings.TrimSpace(*update.MQTTHost)
+	}
+	if update.MQTTPort != nil {
+		settings.MQTTPort = *update.MQTTPort
+	}
+	if update.MQTTUsername != nil {
+		settings.MQTTUsername = strings.TrimSpace(*update.MQTTUsername)
+	}
+	// A blank password keeps the saved one. Removing the username also removes the password.
+	if update.MQTTPassword != nil && *update.MQTTPassword != "" {
+		settings.MQTTPassword = *update.MQTTPassword
+	}
+	if settings.MQTTUsername == "" {
+		settings.MQTTPassword = ""
+	}
 	valid := filepath.IsAbs(settings.Folder) && !strings.ContainsAny(settings.Folder, "\x00\r\n") &&
 		validDisplayText(settings.WeatherLocation, 100) &&
 		slices.Contains([]int{5, 10, 15, 30, 60, 300, 900, 3600, 86400}, settings.Seconds) &&
@@ -100,7 +172,13 @@ func decodeSettings(body io.Reader, existing frameSettings) (frameSettings, bool
 		slices.Contains([]string{"instant", "fade"}, settings.Transition) &&
 		slices.Contains([]string{"fit", "fill"}, settings.Display) &&
 		slices.Contains([]string{"system", "manual", "ambient"}, settings.BrightnessMode) &&
-		settings.BrightnessPercent >= 8 && settings.BrightnessPercent <= 100
+		settings.BrightnessPercent >= 8 && settings.BrightnessPercent <= 100 &&
+		validScheduleTime(settings.ScheduleOff) && validScheduleTime(settings.ScheduleOn) &&
+		settings.ScheduleOff != settings.ScheduleOn &&
+		settings.DimPercent >= 8 && settings.DimPercent <= 100 &&
+		validBrokerHost(settings.MQTTHost) && (settings.MQTTHost != "" || !settings.MQTTEnabled) &&
+		settings.MQTTPort >= 1 && settings.MQTTPort <= 65535 &&
+		validDisplayText(settings.MQTTUsername, 100) && validDisplayText(settings.MQTTPassword, 200)
 	return settings, valid
 }
 
@@ -119,42 +197,96 @@ func (m *manager) writeSettings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Invalid slideshow settings.", http.StatusBadRequest)
 		return
 	}
-
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	payload, _ := json.Marshal(settings)
-	command := exec.CommandContext(ctx, "/system/bin/sh", "/system/bin/am", "broadcast",
-		"--receiver-foreground", "-a", settingsAction, "-p", playerPackage, "--es", "settings", string(payload))
-	command.Env = append(os.Environ(), "PATH=/system/bin:/system/xbin")
-	output, err := command.CombinedOutput()
+	saved, err := m.saveSettings(ctx, settings)
 	if err != nil {
-		log.Printf("send player settings: %v", err)
-		http.Error(w, "Could not reach Aqua Photos on the frame.", http.StatusServiceUnavailable)
+		http.Error(w, err.message, err.status)
 		return
 	}
-	result := strings.TrimSpace(string(output))
-	if _, data, rejected := strings.Cut(result, "Broadcast completed: result=1, data=\""); rejected {
-		http.Error(w, strings.TrimSuffix(data, "\""), http.StatusUnprocessableEntity)
-		return
-	}
-	if !strings.HasSuffix(result, "Broadcast completed: result=-1") {
-		http.Error(w, "Open the current version of Aqua Photos on the frame to edit its settings.", http.StatusServiceUnavailable)
-		return
+	sendJSON(w, publicSettings(saved))
+}
+
+type playerError struct {
+	status  int
+	message string
+}
+
+// saveSettings sends complete settings to the slideshow and waits until it saves them.
+// The caller holds the playback controls lock.
+func (m *manager) saveSettings(ctx context.Context, settings frameSettings) (frameSettings, *playerError) {
+	payload, _ := json.Marshal(settings)
+	if err := playerBroadcast(ctx, settingsAction, "settings", string(payload)); err != nil {
+		return settings, err
 	}
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		if saved, ok := m.currentSettings(); ok && saved == settings {
-			sendJSON(w, saved)
-			return
+			return saved, nil
 		}
 		select {
 		case <-ctx.Done():
-			http.Error(w, "Settings were sent. Reload them to confirm the frame saved them.", http.StatusGatewayTimeout)
-			return
+			return settings, &playerError{http.StatusGatewayTimeout, "Settings were sent. Reload them to confirm the frame saved them."}
 		case <-ticker.C:
 		}
 	}
+}
+
+// playerBroadcast delivers an ordered broadcast with string extras to the slideshow.
+func playerBroadcast(ctx context.Context, action string, extras ...string) *playerError {
+	args := []string{"/system/bin/am", "broadcast", "--receiver-foreground", "-a", action, "-p", playerPackage}
+	for i := 0; i+1 < len(extras); i += 2 {
+		args = append(args, "--es", extras[i], extras[i+1])
+	}
+	command := exec.CommandContext(ctx, "/system/bin/sh", args...)
+	command.Env = append(os.Environ(), "PATH=/system/bin:/system/xbin")
+	output, err := command.CombinedOutput()
+	if err != nil {
+		log.Printf("broadcast %s: %v", action, err)
+		return &playerError{http.StatusServiceUnavailable, "Could not reach Aqua Photos on the frame."}
+	}
+	result := strings.TrimSpace(string(output))
+	if _, data, rejected := strings.Cut(result, "Broadcast completed: result=1, data=\""); rejected {
+		return &playerError{http.StatusUnprocessableEntity, strings.TrimSuffix(data, "\"")}
+	}
+	if !strings.HasSuffix(result, "Broadcast completed: result=-1") {
+		return &playerError{http.StatusServiceUnavailable, "Open the current version of Aqua Photos on the frame to edit its settings."}
+	}
+	return nil
+}
+
+// validBrokerHost accepts an empty value, a hostname, or an IP address.
+func validBrokerHost(value string) bool {
+	if net.ParseIP(value) != nil {
+		return true
+	}
+	if value == "" {
+		return true
+	}
+	if len(value) > 253 {
+		return false
+	}
+	for label := range strings.SplitSeq(value, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' ||
+			strings.ContainsFunc(label, func(r rune) bool {
+				return !(r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z')
+			}) {
+			return false
+		}
+	}
+	return true
+}
+
+// Schedule times use the 24-hour HH:MM form of an HTML time input.
+func validScheduleTime(value string) bool {
+	parsed, err := time.Parse("15:04", value)
+	return err == nil && parsed.Format("15:04") == value
+}
+
+// scheduleTime formats minutes after midnight as HH:MM.
+func scheduleTime(minutes int) string {
+	return fmt.Sprintf("%02d:%02d", minutes/60, minutes%60)
 }
 
 func validDisplayText(value string, maximum int) bool {

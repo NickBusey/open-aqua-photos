@@ -105,7 +105,8 @@ final class FrameWeather {
                         + (fahrenheit ? "inch" : "mm");
             }
             address += "&forecast_days=" + (daily ? 4 : 2);
-            return WeatherForecast.parse(read(address), fahrenheit, daily, latitude, System.currentTimeMillis() / 1000);
+            return WeatherForecast.parse(read(address), fahrenheit, daily, latitude, longitude,
+                    System.currentTimeMillis() / 1000);
         } catch (IOException | JSONException | RuntimeException ignored) {
             return WeatherForecast.EMPTY;
         }

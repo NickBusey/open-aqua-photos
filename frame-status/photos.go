@@ -28,8 +28,8 @@ func (s *FrameService) Photos(ctx context.Context, host string, offset, limit in
 	if err != nil {
 		return albumPage{}, err
 	}
-	query := url.Values{"offset": {strconv.Itoa(max(0, offset))}, "limit": {strconv.Itoa(min(max(1, limit), 24))}}
-	reply, err := fetchFrameMedia(ctx, frame, "photos", query, "", 512<<10)
+	query := url.Values{"offset": {strconv.Itoa(max(0, offset))}, "limit": {strconv.Itoa(min(max(1, limit), 100))}}
+	reply, err := fetchFrameMedia(ctx, frame, "photos", query, "", 2<<20)
 	if err != nil {
 		return albumPage{}, err
 	}

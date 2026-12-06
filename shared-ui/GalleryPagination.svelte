@@ -9,7 +9,7 @@
     onpagesize: (pageSize: number) => void;
   } = $props();
 
-  const pageSizes = [6, 12, 18, 24];
+  const pageSizes = [10, 50, 100];
   const currentPage = $derived(Math.floor(offset / pageSize) + 1);
   const lastPage = $derived(Math.ceil(total / pageSize));
   const pages = $derived.by(() => {

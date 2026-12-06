@@ -10,7 +10,7 @@ import org.json.JSONObject;
 
 final class WeatherForecast {
     static final WeatherForecast EMPTY = new WeatherForecast("", "", "", TimeZone.getDefault(),
-            Collections.emptyList(), Collections.emptyList(), SunCycle.EMPTY, -1, false);
+            Collections.emptyList(), Collections.emptyList(), SunCycle.EMPTY, -1, false, Double.NaN, Double.NaN);
 
     final String current;
     final String temperatureUnit;
@@ -21,10 +21,13 @@ final class WeatherForecast {
     final SunCycle sunCycle;
     final int code;
     final boolean daylight;
+    final double latitude;
+    final double longitude;
 
     private WeatherForecast(String current, String temperatureUnit, String precipitationUnit,
                             TimeZone timeZone, List<Day> days, List<Hour> hours,
-                            SunCycle sunCycle, int code, boolean daylight) {
+                            SunCycle sunCycle, int code, boolean daylight,
+                            double latitude, double longitude) {
         this.current = current;
         this.temperatureUnit = temperatureUnit;
         this.precipitationUnit = precipitationUnit;
@@ -34,9 +37,12 @@ final class WeatherForecast {
         this.sunCycle = sunCycle;
         this.code = code;
         this.daylight = daylight;
+        this.latitude = latitude;
+        this.longitude = longitude;
     }
 
-    static WeatherForecast parse(JSONObject reply, boolean fahrenheit, boolean includeDays, double latitude, long now) throws JSONException {
+    static WeatherForecast parse(JSONObject reply, boolean fahrenheit, boolean includeDays,
+                                 double latitude, double longitude, long now) throws JSONException {
         JSONObject current = reply.getJSONObject("current");
         double temperature = current.getDouble("temperature_2m");
         if (!Double.isFinite(temperature)) return EMPTY;
@@ -49,7 +55,8 @@ final class WeatherForecast {
         return new WeatherForecast(summary, unit, fahrenheit ? "in" : "mm", zone,
                 includeDays ? readDays(daily) : Collections.emptyList(),
                 readHours(reply.optJSONObject("hourly"), Math.max(now, current.optLong("time", now))),
-                SunCycle.parse(daily, latitude, zone), code, current.optInt("is_day") == 1);
+                SunCycle.parse(daily, latitude, zone), code, current.optInt("is_day") == 1,
+                latitude, longitude);
     }
 
     private static List<Day> readDays(JSONObject daily) {

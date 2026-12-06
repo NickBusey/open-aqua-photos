@@ -12,12 +12,12 @@ import java.util.Date;
 import java.util.Locale;
 
 final class PhotoInfoOverlay extends LinearLayout {
+    private static final long AUTO_SHRINK_DELAY = 30_000L;
     private final LinearLayout details;
     private final TextView weather;
-    private final SunCycleView sun;
+    private final WeatherChart chart;
     private final WeatherBackdrop backdrop;
     private final LinearLayout days;
-    private final HourlyWeatherChart hourly;
     private final TextView uploader;
     private final TextView taken;
     private final TextView location;
@@ -25,7 +25,10 @@ final class PhotoInfoOverlay extends LinearLayout {
     private boolean showDaily;
     private boolean showHourly;
     private boolean clockOnly;
+    private boolean autoShrink;
+    private boolean visible;
     private final Runnable skyTick = this::updateSky;
+    private final Runnable shrink = () -> setClockOnly(true);
 
     PhotoInfoOverlay(Context context) {
         super(context);
@@ -46,16 +49,12 @@ final class PhotoInfoOverlay extends LinearLayout {
         details.setGravity(Gravity.END);
         addView(details);
         weather = row(16);
-        sun = new SunCycleView(context);
-        details.addView(sun, new LayoutParams(dp(292), LayoutParams.WRAP_CONTENT));
-        sun.setVisibility(GONE);
+        chart = new WeatherChart(context);
+        details.addView(chart, new LayoutParams(dp(292), LayoutParams.WRAP_CONTENT));
         days = new LinearLayout(context);
         days.setPadding(0, dp(8), 0, dp(4));
         details.addView(days, new LayoutParams(dp(292), LayoutParams.WRAP_CONTENT));
         days.setVisibility(GONE);
-        hourly = new HourlyWeatherChart(context);
-        details.addView(hourly, new LayoutParams(dp(292), LayoutParams.WRAP_CONTENT));
-        hourly.setVisibility(GONE);
         uploader = row(14);
         taken = row(14);
         location = row(14);
@@ -77,6 +76,25 @@ final class PhotoInfoOverlay extends LinearLayout {
         details.setVisibility(clockOnly ? GONE : VISIBLE);
         setContentDescription(clockOnly ? "Show full photo information" : "Show clock only");
         updateSky();
+        scheduleAutoShrink();
+    }
+
+    void setAutoShrink(boolean enabled) {
+        if (autoShrink == enabled) return;
+        autoShrink = enabled;
+        scheduleAutoShrink();
+    }
+
+    @Override public void onVisibilityAggregated(boolean isVisible) {
+        super.onVisibilityAggregated(isVisible);
+        if (visible == isVisible) return;
+        visible = isVisible;
+        scheduleAutoShrink();
+    }
+
+    private void scheduleAutoShrink() {
+        removeCallbacks(shrink);
+        if (autoShrink && visible && !clockOnly) postDelayed(shrink, AUTO_SHRINK_DELAY);
     }
 
     @Override protected void onAttachedToWindow() {
@@ -86,6 +104,8 @@ final class PhotoInfoOverlay extends LinearLayout {
 
     @Override protected void onDetachedFromWindow() {
         removeCallbacks(skyTick);
+        removeCallbacks(shrink);
+        visible = false;
         super.onDetachedFromWindow();
     }
 
@@ -94,7 +114,7 @@ final class PhotoInfoOverlay extends LinearLayout {
         boolean showSky = !clockOnly && !forecast.current.isEmpty();
         if (!showSky) {
             backdrop.setScene(-1, false, false, false);
-            sun.setVisibility(GONE);
+            chart.setVisibility(GONE);
             return;
         }
         long nowMillis = System.currentTimeMillis();
@@ -102,7 +122,7 @@ final class PhotoInfoOverlay extends LinearLayout {
         SunCycle.Day today = forecast.sunCycle.today(now);
         boolean daylight = today == null ? forecast.daylight : today.daylight(now);
         backdrop.setScene(forecast.code, daylight, today != null && today.twilight(now), true);
-        sun.update(forecast, now);
+        chart.update(forecast, now, showHourly);
         if (isAttachedToWindow()) postDelayed(skyTick, 60000 - nowMillis % 60000);
     }
 
@@ -111,6 +131,7 @@ final class PhotoInfoOverlay extends LinearLayout {
         showDaily = daily;
         showHourly = hourly;
         updateForecast();
+        updateSky();
     }
 
     private void updateForecast() {
@@ -135,8 +156,6 @@ final class PhotoInfoOverlay extends LinearLayout {
                 days.addView(column, new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
             }
         }
-        hourly.setVisibility(showHourly && forecast.hours.size() > 1 ? VISIBLE : GONE);
-        if (hourly.getVisibility() == VISIBLE) hourly.setForecast(forecast);
     }
 
     private TextView forecastLabel(String value) {

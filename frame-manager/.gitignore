@@ -1,4 +1,5 @@
 /bin/
+/frame-manager
 /frontend/.svelte-kit/
 /frontend/dist/
 /frontend/node_modules/

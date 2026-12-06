@@ -23,6 +23,21 @@ Both URLs ask for the username `aqua` and the password in `~/.config/open-aqua-p
 
 Use **Photo album** to browse, download, upload, rename, or move photos to Trash. Open **View Trash** to restore photos. Uploads accept JPEG, PNG, and WebP files up to 64 MiB each.
 
+## Home Assistant
+
+The manager can publish the frame to Home Assistant through an MQTT broker, such as Mosquitto. Open **Slideshow settings**, turn on **Home Assistant (MQTT)**, and enter the broker address, port, username, and password. Home Assistant’s MQTT integration then discovers the frame as a device. A blank password field keeps the saved password, and clearing the username also clears the password.
+
+| Entity | Purpose |
+|---|---|
+| Screen (light) | Turn the screen off or on, or set its brightness. Setting a brightness switches the frame to manual brightness. |
+| Brightness mode (select) | System default, manual, or ambient light |
+| Display schedule (switch) | Turn the display schedule on or off |
+| Slideshow (switch), Next photo, Previous photo (buttons) | Control playback |
+| Ambient light (sensor) | Light sensor reading in lux, updated every 30 seconds |
+| Temperature, CPU usage, Album storage used (sensors) | Diagnostics |
+
+When Home Assistant turns the screen off, the frame stays dark until Home Assistant turns it back on, someone taps the frame, or Aqua Photos restarts. Controls work while the slideshow is on screen. Topics use `aqua/<device id>/…`, and discovery uses `homeassistant/device/<device id>/config`.
+
 ## Fleet status API
 
 Use the frame password as a bearer token for `GET /api/v1/status`. The response includes the API version, frame name, uptime, CPU, memory, album storage usage, temperature, and the last available light reading. A reading is omitted or null when Android does not expose it.

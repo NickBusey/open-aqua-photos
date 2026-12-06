@@ -96,6 +96,7 @@ func main() {
 	app := &manager{root: root, name: *name, build: currentBuild(*device), thumbs: &thumbnailCache{dir: *thumbDir, slot: make(chan struct{}, 1)}}
 	if *device {
 		app.playback = &framePlayback{stateFile: playbackState}
+		go app.runHomeAssistant(ctx)
 	}
 	mux := app.routes(ui)
 	ip, port, err := net.SplitHostPort(*address)

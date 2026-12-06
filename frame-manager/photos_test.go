@@ -69,8 +69,8 @@ func TestLocalAndNetBirdHostsRequireTheSamePassword(t *testing.T) {
 	app := (&manager{name: "Test frame", root: root}).routes(fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<title>Aqua Manager</title>")},
 	})
-	handler := accessGuard{hash: digest[:], host: "frame.netbird.example", ip: "192.168.0.160", port: "8787", tls: true}.wrap(app)
-	for _, host := range []string{"192.168.0.160", "frame.netbird.example"} {
+	handler := accessGuard{hash: digest[:], host: "frame.netbird.example", ip: "192.0.2.20", port: "8787", tls: true}.wrap(app)
+	for _, host := range []string{"192.0.2.20", "frame.netbird.example"} {
 		for _, endpoint := range []string{"/", "/api/v1/photos"} {
 			request := httptest.NewRequest("GET", "https://"+host+":8787"+endpoint, nil)
 			response := httptest.NewRecorder()
@@ -86,7 +86,7 @@ func TestLocalAndNetBirdHostsRequireTheSamePassword(t *testing.T) {
 			}
 		}
 	}
-	request := httptest.NewRequest("DELETE", "https://192.168.0.160:8787/api/v1/photos/file?path=sample.png", nil)
+	request := httptest.NewRequest("DELETE", "https://192.0.2.20:8787/api/v1/photos/file?path=sample.png", nil)
 	request.Header.Set("Origin", "https://elsewhere.example")
 	request.SetBasicAuth("aqua", "test-password")
 	response := httptest.NewRecorder()
@@ -279,5 +279,60 @@ func TestTinyPreviewPopulatesTheNextAlbumPage(t *testing.T) {
 	}
 	if !bytes.Equal(album.Photos[0].PreviewData, preview.Body.Bytes()) || album.Photos[0].PreviewURL != thumbnail+"&size=preview" {
 		t.Fatal("album listing did not include the cached preview")
+	}
+}
+
+func TestAlbumListingNoticesChanges(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.Mkdir("trip", 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile("trip/a.jpg", []byte("a"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	handler := (&manager{root: root}).routes(fstest.MapFS{})
+	names := func() []string {
+		t.Helper()
+		reply := httptest.NewRecorder()
+		handler.ServeHTTP(reply, httptest.NewRequest("GET", "/api/v1/photos", nil))
+		var album struct{ Photos []photoEntry }
+		if err := json.Unmarshal(reply.Body.Bytes(), &album); err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, photo := range album.Photos {
+			names = append(names, photo.Path)
+		}
+		return names
+	}
+	if got := strings.Join(names(), ","); got != "trip/a.jpg" {
+		t.Fatalf("album = %s", got)
+	}
+	// A file copied in outside the manager changes its directory's modification time.
+	if err := root.WriteFile("trip/b.jpg", []byte("b"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Hour)
+	if err := root.Chtimes("trip", future, future); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(names(), ","); got != "trip/a.jpg,trip/b.jpg" {
+		t.Fatalf("album after external copy = %s", got)
+	}
+	reply := httptest.NewRecorder()
+	handler.ServeHTTP(reply, httptest.NewRequest("PATCH", "/api/v1/photos/file?path=trip/a.jpg", strings.NewReader(`{"name":"c.jpg"}`)))
+	if reply.Code != http.StatusNoContent {
+		t.Fatalf("rename = %d: %s", reply.Code, reply.Body.String())
+	}
+	// Restoring the old directory time proves the manager's own moves invalidate the cache.
+	if err := root.Chtimes("trip", future, future); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(names(), ","); got != "trip/b.jpg,trip/c.jpg" {
+		t.Fatalf("album after rename = %s", got)
 	}
 }

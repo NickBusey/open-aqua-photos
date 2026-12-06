@@ -25,7 +25,10 @@ func TestSettingsUpdateRequiresACompleteValidDocument(t *testing.T) {
 	existing.WeatherLocation = "Boulder, Colorado"
 	existing.ShowDailyForecast = true
 	existing.ShowHourlyForecast = true
+	existing.ScheduleEnabled = true
+	existing.ScheduleOff = "22:30"
 	legacy := strings.Replace(string(data), `"showInfo":true,"weatherLocation":"","showDailyForecast":false,"showHourlyForecast":false,`, "", 1)
+	legacy = strings.Replace(legacy, `,"scheduleEnabled":false,"scheduleOff":"21:00","scheduleOn":"06:00","dimPercent":20`, "", 1)
 	if got, ok := decodeSettings(strings.NewReader(legacy), existing); !ok || got != existing {
 		t.Fatalf("legacy settings changed the existing overlay: %+v, %t", got, ok)
 	}
@@ -33,6 +36,9 @@ func TestSettingsUpdateRequiresACompleteValidDocument(t *testing.T) {
 		strings.Replace(string(data), `"showClock":false,`, "", 1),
 		strings.Replace(string(data), `"seconds":15`, `"seconds":1`, 1),
 		strings.Replace(string(data), `"brightnessPercent":70`, `"brightnessPercent":101`, 1),
+		strings.Replace(string(data), `"scheduleOff":"21:00"`, `"scheduleOff":"9pm"`, 1),
+		strings.Replace(string(data), `"scheduleOn":"06:00"`, `"scheduleOn":"21:00"`, 1),
+		strings.Replace(string(data), `"dimPercent":20`, `"dimPercent":5`, 1),
 		string(data) + "{}",
 	} {
 		if got, ok := decodeSettings(strings.NewReader(unknown), defaultFrameSettings()); ok {
@@ -41,10 +47,43 @@ func TestSettingsUpdateRequiresACompleteValidDocument(t *testing.T) {
 	}
 }
 
+func TestBrokerSettingsKeepTheSavedPassword(t *testing.T) {
+	existing := defaultFrameSettings()
+	existing.MQTTEnabled, existing.MQTTHost = true, "192.0.2.44"
+	existing.MQTTUsername, existing.MQTTPassword = "aqua", "broker secret"
+	data, err := json.Marshal(publicSettings(existing))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := decodeSettings(strings.NewReader(string(data)), existing); !ok || got != existing {
+		t.Fatalf("a blank password replaced the saved one: %+v, %t", got, ok)
+	}
+	changed := strings.Replace(string(data), `"mqttUsername":"aqua"`, `"mqttUsername":"aqua","mqttPassword":"new secret"`, 1)
+	if got, ok := decodeSettings(strings.NewReader(changed), existing); !ok || got.MQTTPassword != "new secret" {
+		t.Fatalf("password update = %+v, %t", got, ok)
+	}
+	removed := strings.Replace(string(data), `"mqttUsername":"aqua"`, `"mqttUsername":""`, 1)
+	if got, ok := decodeSettings(strings.NewReader(removed), existing); !ok || got.MQTTPassword != "" {
+		t.Fatalf("removing the username kept the password: %+v, %t", got, ok)
+	}
+	for _, invalid := range []string{
+		strings.Replace(string(data), `"mqttHost":"192.0.2.44"`, `"mqttHost":""`, 1),
+		strings.Replace(string(data), `"mqttHost":"192.0.2.44"`, `"mqttHost":"bad host"`, 1),
+		strings.Replace(string(data), `"mqttPort":1883`, `"mqttPort":70000`, 1),
+	} {
+		if got, ok := decodeSettings(strings.NewReader(invalid), existing); ok {
+			t.Fatalf("accepted invalid broker settings %s as %+v", invalid, got)
+		}
+	}
+}
+
 func TestPlaybackPreferencesAndControls(t *testing.T) {
 	state, err := parsePlaybackPreferences([]byte(`<map><boolean name="paused" value="true"/><string name="current">/storage/summer &amp; autumn.jpg</string></map>`))
 	if err != nil || !state.Paused || state.Current != "/storage/summer & autumn.jpg" {
 		t.Fatalf("playback preferences = %+v, %v", state, err)
+	}
+	if state.Settings.BrightnessMode != "ambient" {
+		t.Fatalf("default brightness mode = %q, want ambient", state.Settings.BrightnessMode)
 	}
 	nodes := playerNode{Nodes: []playerNode{
 		{Package: "other.app", Label: "Pause", Bounds: "[0,0][50,50]"},
@@ -72,6 +111,16 @@ func TestReadsAllSlideshowSettings(t *testing.T) {
 		<string name="weather_location">Boulder, Colorado</string>
 		<int name="brightness_mode" value="1"/>
 		<int name="brightness_percent" value="38"/>
+		<boolean name="schedule" value="true"/>
+		<int name="schedule_off" value="1350"/>
+		<int name="schedule_on" value="390"/>
+		<int name="dim_percent" value="15"/>
+		<float name="sun_latitude" value="40.015"/>
+		<boolean name="mqtt_enabled" value="true"/>
+		<string name="mqtt_host">192.0.2.44</string>
+		<int name="mqtt_port" value="1884"/>
+		<string name="mqtt_username">aqua</string>
+		<string name="mqtt_password">broker secret</string>
 	</map>`
 	snapshot, err := parsePlaybackPreferences([]byte(source))
 	if err != nil {
@@ -94,8 +143,10 @@ func TestReadsAllSlideshowSettings(t *testing.T) {
 	want := frameSettings{Folder: "/storage/emulated/0/Pictures/Family", Seconds: 60,
 		Order: "shuffle", Transition: "fade", Display: "fill", ShowClock: true,
 		BrightnessMode: "manual", BrightnessPercent: 38, WeatherLocation: "Boulder, Colorado",
-		ShowDailyForecast: true, ShowHourlyForecast: true}
-	if response.Code != http.StatusOK || err != nil || got != want {
+		ShowDailyForecast: true, ShowHourlyForecast: true,
+		ScheduleEnabled: true, ScheduleOff: "22:30", ScheduleOn: "06:30", DimPercent: 15,
+		MQTTEnabled: true, MQTTHost: "192.0.2.44", MQTTPort: 1884, MQTTUsername: "aqua", MQTTPasswordSaved: true}
+	if response.Code != http.StatusOK || err != nil || got != want || strings.Contains(response.Body.String(), "broker secret") {
 		t.Fatalf("settings status %d, response = %+v, %v", response.Code, got, err)
 	}
 }

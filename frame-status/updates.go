@@ -72,13 +72,52 @@ func (r managerRelease) newerThan(current *managerBuild) bool {
 	return r.BuiltAt.After(current.BuiltAt)
 }
 
+type stagedManagerCache struct {
+	key     [2]fileStamp
+	release managerRelease
+	err     error
+}
+
+type fileStamp struct {
+	size    int64
+	modTime time.Time
+}
+
+func stampFile(name string) (fileStamp, error) {
+	info, err := os.Stat(name)
+	if err != nil {
+		return fileStamp{}, err
+	}
+	return fileStamp{info.Size(), info.ModTime()}, nil
+}
+
+// stagedManager reports the verified staged build, rehashing it only when the staged files change.
 func (s *FrameService) stagedManager() (managerRelease, error) {
-	var release managerRelease
 	if s.provisioning == "" {
-		return release, os.ErrNotExist
+		return managerRelease{}, os.ErrNotExist
 	}
 	directory := filepath.Join(s.provisioning, "..", "frame-manager", "bin")
-	data, err := os.ReadFile(filepath.Join(directory, "release.json"))
+	details, binary := filepath.Join(directory, "release.json"), filepath.Join(directory, "aqua-frame-manager")
+	var key [2]fileStamp
+	var err error
+	if key[0], err = stampFile(details); err != nil {
+		return managerRelease{}, err
+	}
+	if key[1], err = stampFile(binary); err != nil {
+		return managerRelease{}, err
+	}
+	s.stagedMu.Lock()
+	defer s.stagedMu.Unlock()
+	if s.staged == nil || s.staged.key != key {
+		release, err := verifyStagedManager(details, binary)
+		s.staged = &stagedManagerCache{key: key, release: release, err: err}
+	}
+	return s.staged.release, s.staged.err
+}
+
+func verifyStagedManager(details, binary string) (managerRelease, error) {
+	var release managerRelease
+	data, err := os.ReadFile(details)
 	if err != nil {
 		return release, err
 	}
@@ -89,7 +128,7 @@ func (s *FrameService) stagedManager() (managerRelease, error) {
 	if err != nil || len(commit) != 20 || release.BuiltAt.IsZero() || numericVersion(release.Version) == nil {
 		return release, fmt.Errorf("invalid staged manager build details")
 	}
-	file, err := os.Open(filepath.Join(directory, "aqua-frame-manager"))
+	file, err := os.Open(binary)
 	if err != nil {
 		return release, err
 	}

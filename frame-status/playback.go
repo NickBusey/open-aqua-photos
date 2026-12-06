@@ -14,6 +14,8 @@ type playbackView struct {
 	Available    bool   `json:"available"`
 	Paused       bool   `json:"paused"`
 	Path         string `json:"path,omitempty"`
+	Asleep       bool   `json:"asleep,omitempty"`
+	Night        bool   `json:"night,omitempty"`
 	ScreenWidth  int    `json:"screenWidth,omitempty"`
 	ScreenHeight int    `json:"screenHeight,omitempty"`
 	PhotoWidth   int    `json:"photoWidth,omitempty"`

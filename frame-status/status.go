@@ -23,6 +23,8 @@ type FrameService struct {
 	updateMu      sync.Mutex
 	managerJobs   map[string]managerJob
 	managerBuilds map[string]*managerBuild
+	stagedMu      sync.Mutex
+	staged        *stagedManagerCache
 	playbackURLs  sync.Map
 	settingsURLs  sync.Map
 	uploadMu      sync.Mutex

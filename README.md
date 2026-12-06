@@ -6,13 +6,14 @@ A local photo slideshow for the Dragon Touch Modern 10 Aqua. It runs on Android 
 
 Grant access to photos on first launch. The default folder is `/sdcard/Pictures/AquaFrame`. Copy photos into that folder over USB, or use **Choose folder** to select an album already on the frame. Mounted removable volumes with a standard Android volume ID appear in the folder picker. You can also enter a full path.
 
-Tap a photo to show the controls, or swipe to move between photos. In **Settings** you can:
+Tap a photo to show the controls, or swipe anywhere on it to move between photos. In **Settings** you can:
 
 - Play in folder order, newest file first, or shuffle. Shuffle keeps the same sequence when the app rescans, so **Previous** returns to the preceding photo.
 - Set the time per photo from 5 seconds to 24 hours and choose an instant cut or a fade.
 - Fit the entire photo or fill the screen.
 - Show the local date and time over the slideshow.
 - Keep system brightness, choose a manual level, or use the ambient-light sensor when Android exposes one. Brightness applies while Aqua Photos is open.
+- Optional display schedule: dim from sunset to sunrise at the weather location, go dark between set times (default 9 PM to 6 AM), and wake dimmed for five minutes when tapped.
 
 The app remembers the folder, settings, and last photo. It rescans the selected folder while open.
 

@@ -44,7 +44,7 @@ func (m *manager) uploadMotion(w http.ResponseWriter, r *http.Request) {
 		err = fs.ErrExist
 	}
 	if err == nil {
-		err = m.writeAlbumFile(name+ext, http.MaxBytesReader(w, r.Body, 64<<20), "", func(header []byte) bool {
+		err = m.writeAlbumFile(name+ext, http.MaxBytesReader(w, r.Body, 64<<20), nil, func(header []byte) bool {
 			return len(header) >= 16 && string(header[4:8]) == "ftyp" && binary.BigEndian.Uint32(header) >= 16
 		})
 	}

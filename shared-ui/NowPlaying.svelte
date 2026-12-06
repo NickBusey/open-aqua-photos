@@ -1,7 +1,7 @@
 <script lang="ts" module>
   import type { FrameRendering } from './GalleryThumbnail.svelte';
 
-  export type Playback = FrameRendering & { available: boolean; paused: boolean; path?: string };
+  export type Playback = FrameRendering & { available: boolean; paused: boolean; path?: string; asleep?: boolean; night?: boolean };
   export type Action = 'previous' | 'next' | 'pause' | 'play';
 </script>
 
@@ -20,6 +20,9 @@
   let moving = $state(false);
   let error = $state('');
   let statusError = $state(false);
+  let screen = $derived(!playback?.available || statusError ? ''
+    : playback.night ? (playback.asleep ? 'Night mode · screen off' : 'Night mode · dimmed')
+    : playback.asleep ? 'Screen off' : '');
   let reading = false;
   let generation = 0;
   let stopped = false;
@@ -83,6 +86,7 @@
   {/if}
   <div class="details">
     <strong>Now playing</strong>
+    {#if screen}<span class="screen" class:night={playback?.night}>{screen}</span>{/if}
     {#if !playback?.available || statusError}
       <small>{statusError || playback ? 'Slideshow unavailable' : 'Checking slideshow…'}</small>
     {/if}
@@ -103,6 +107,8 @@
   .details { display: grid; gap: 4px; }
   .details strong { font-size: 0.8rem; }
   .details small { font-size: 0.73rem; color: #475f62; }
+  .screen { justify-self: start; font-size: 0.7rem; font-weight: 650; color: #475f62; background: #e1ebe9; border-radius: 999px; padding: 2px 8px; }
+  .screen.night { color: #e8ecff; background: #2c3561; }
   .controls { display: flex; flex-wrap: wrap; gap: 4px; }
   button { background: white; color: #14595b; border: 1px solid #b7ccca; border-radius: 6px; padding: 5px 8px; font: inherit; font-size: 0.74rem; font-weight: 650; cursor: pointer; }
   button:disabled { cursor: default; opacity: 0.6; }

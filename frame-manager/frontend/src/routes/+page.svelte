@@ -11,7 +11,7 @@
   type Status = Measurements & { name: string; apiVersion: number; build?: Build };
   type Photo = { path: string; name: string; size: number; thumbnailUrl: string; previewUrl?: string; previewData?: string };
 
-  let pageSize = $state(18);
+  let pageSize = $state(50);
   let status = $state<Status | null>(null);
   let updatedAt = $state(0);
   let now = $state(0);

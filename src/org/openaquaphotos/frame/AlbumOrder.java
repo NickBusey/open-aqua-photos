@@ -4,9 +4,9 @@ import java.io.File;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Random;
 
 final class AlbumOrder {
     static final int FOLDER_ORDER = 0;
@@ -15,7 +15,7 @@ final class AlbumOrder {
 
     private AlbumOrder() {}
 
-    static void apply(List<File> photos, int order, long shuffleSeed) {
+    static void apply(List<File> photos, int order, List<File> playing) {
         if (order == NEWEST) {
             Map<File, Long> modified = new HashMap<>();
             for (File photo : photos) modified.put(photo, photo.lastModified());
@@ -23,8 +23,13 @@ final class AlbumOrder {
             Collections.sort(photos, Comparator.comparingLong((File photo) -> modified.get(photo))
                     .reversed());
         } else if (order == SHUFFLE) {
-            // Keep a stable playlist across rescans so Previous goes back to the prior item.
-            Collections.shuffle(photos, new Random(shuffleSeed));
+            // Periodic rescans of an unchanged album keep the current playlist; any change reshuffles.
+            if (photos.size() == playing.size() && new HashSet<>(photos).equals(new HashSet<>(playing))) {
+                photos.clear();
+                photos.addAll(playing);
+            } else {
+                Collections.shuffle(photos);
+            }
         }
     }
 }
