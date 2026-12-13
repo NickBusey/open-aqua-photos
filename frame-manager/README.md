@@ -29,12 +29,17 @@ The manager can publish the frame to Home Assistant through an MQTT broker, such
 
 | Entity | Purpose |
 |---|---|
+| Current photo (image) | Optional JPEG preview of the selected slide, up to 384 pixels on its longest edge |
 | Screen (light) | Turn the screen off or on, or set its brightness. Setting a brightness switches the frame to manual brightness. |
 | Brightness mode (select) | System default, manual, or ambient light |
 | Display schedule (switch) | Turn the display schedule on or off |
 | Slideshow (switch), Next photo, Previous photo (buttons) | Control playback |
 | Ambient light (sensor) | Light sensor reading in lux, updated every 30 seconds |
 | Temperature, CPU usage, Album storage used (sensors) | Diagnostics |
+
+To show the slide on a dashboard, enable **Share current photo** under **Home Assistant (MQTT)**, save, then select **Current photo** on the frame’s device in Home Assistant for a Picture Entity card. The image shows the photo without screen overlays. It becomes unavailable while the screen sleeps, sharing is off, or the photo cannot be read.
+
+Sharing starts off. The manager sends JPEGs to `aqua/<device id>/current_photo` without MQTT retention. Anyone allowed to subscribe to that topic can view and save the images. Use a trusted network and broker. The manager refreshes the image on slide changes, after Home Assistant announces it is online, and every five minutes for late subscribers.
 
 When Home Assistant turns the screen off, the frame stays dark until Home Assistant turns it back on, someone taps the frame, or Aqua Photos restarts. Controls work while the slideshow is on screen. Topics use `aqua/<device id>/…`, and discovery uses `homeassistant/device/<device id>/config`.
 

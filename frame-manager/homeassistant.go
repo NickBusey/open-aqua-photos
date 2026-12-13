@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,16 +37,17 @@ type brokerConfig struct {
 // homeAssistant mirrors the frame as an MQTT device that Home Assistant discovers. It runs
 // with the manager's shell identity and controls the slideshow the same way the web page does.
 type homeAssistant struct {
-	m        *manager
-	id       string
-	base     string
-	client   mqtt.Client
-	config   brokerConfig
-	commands chan [2]string
-	mu       sync.Mutex
-	sent     map[string]string
-	cpu      framestats.CPUTicks
-	cpuOK    bool
+	m            *manager
+	id           string
+	base         string
+	client       mqtt.Client
+	config       brokerConfig
+	commands     chan [2]string
+	mu           sync.Mutex
+	sent         map[string]string
+	photoRefresh time.Time
+	cpu          framestats.CPUTicks
+	cpuOK        bool
 }
 
 func (m *manager) runHomeAssistant(ctx context.Context) {
@@ -73,6 +75,7 @@ func (m *manager) runHomeAssistant(ctx context.Context) {
 		}
 		if h.client != nil && h.client.IsConnectionOpen() {
 			h.publishState(state)
+			h.publishPhoto(ctx, state)
 			if time.Since(measuredAt) >= measurementInterval {
 				h.publishMeasurements(ctx)
 				measuredAt = time.Now()
@@ -160,12 +163,19 @@ func (h *homeAssistant) announce(client mqtt.Client) {
 	payload, _ := json.Marshal(h.discovery())
 	client.Publish(discoveryPrefix+"/device/"+h.id+"/config", 1, true, payload)
 	client.Publish(h.base+"/availability", 1, true, "online")
+	// Allow Home Assistant to subscribe after discovery, even on a paused slide.
+	h.mu.Lock()
+	h.photoRefresh = time.Now().Add(5 * time.Second)
+	h.mu.Unlock()
 }
 
 func (h *homeAssistant) discovery() map[string]any {
 	component := func(platform, key, name string, extra map[string]any) map[string]any {
 		entry := map[string]any{"platform": platform, "unique_id": h.id + "_" + key, "name": name,
-			"object_id": h.id + "_" + key}
+			"default_entity_id": platform + "." + h.id + "_" + key}
+		if platform != "image" {
+			entry["availability_topic"] = h.base + "/availability"
+		}
 		for k, v := range extra {
 			entry[k] = v
 		}
@@ -190,9 +200,13 @@ func (h *homeAssistant) discovery() map[string]any {
 	return map[string]any{
 		"device": map[string]any{"identifiers": []string{h.id}, "name": h.m.name,
 			"manufacturer": "Open Aqua Photos", "model": "Aqua frame", "sw_version": h.m.build.Version},
-		"origin":             map[string]any{"name": "Open Aqua Photos", "sw_version": h.m.build.Version},
-		"availability_topic": topic("availability"),
+		"origin": map[string]any{"name": "Open Aqua Photos", "sw_version": h.m.build.Version},
 		"components": map[string]any{
+			"current_photo": component("image", "current_photo", "Current photo", map[string]any{
+				"image_topic": topic("current_photo"), "content_type": "image/jpeg",
+				"availability_mode": "all", "availability": []map[string]string{
+					{"topic": topic("availability")}, {"topic": topic("photo_available")},
+				}}),
 			"screen": component("light", "screen", "Screen", map[string]any{
 				"schema": "json", "state_topic": topic("screen"), "command_topic": topic("screen/set"),
 				"brightness": true, "brightness_scale": 100, "supported_color_modes": []string{"brightness"},
@@ -232,6 +246,67 @@ func (h *homeAssistant) publishState(state playbackPreferences) {
 	h.publish("brightness_mode", brightnessModes[state.Settings.BrightnessMode])
 	h.publish("schedule", onOff(state.Settings.ScheduleEnabled))
 	h.publish("slideshow", onOff(!state.Paused))
+}
+
+// Photo bytes are never retained. Re-send after discovery and periodically so
+// a late subscriber can catch up even when playback is paused.
+func (h *homeAssistant) publishPhoto(ctx context.Context, state playbackPreferences) {
+	if !h.m.sharesPhoto(state.Settings) || state.Asleep {
+		h.photoUnavailable()
+		return
+	}
+	path, err := filepath.Rel(h.m.root.Name(), state.Current)
+	if err != nil || !validPhoto(path) {
+		h.photoUnavailable()
+		return
+	}
+	file, info, err := h.m.openPhoto(path)
+	if err != nil {
+		h.photoUnavailable()
+		return
+	}
+	defer file.Close()
+	stamp := fmt.Sprintf("%s/%x", path, thumbnailVersion(info))
+	h.mu.Lock()
+	now := time.Now()
+	if h.sent["current_photo"] == stamp && now.Before(h.photoRefresh) {
+		h.mu.Unlock()
+		return
+	}
+	// Remember failed decodes too, so a corrupt slide cannot occupy the
+	// thumbnail decoder on every poll. Reconnect clears the stamp.
+	h.sent["current_photo"] = stamp
+	if !now.Before(h.photoRefresh) {
+		h.photoRefresh = now.Add(5 * time.Minute)
+	}
+	h.mu.Unlock()
+
+	data, _, err := h.m.photoThumbnail(ctx, file, info, path, false)
+	if err != nil {
+		h.publish("photo_available", "offline")
+		return
+	}
+	// Decoding may have waited behind other thumbnails. Confirm the slide
+	// is still visible and consent still applies to this connection.
+	latest, ok := h.m.playbackState()
+	if !ok || latest.Asleep || latest.Current != state.Current ||
+		latest.Settings.photoBroker() != state.Settings.photoBroker() || !h.m.sharesPhoto(latest.Settings) {
+		h.photoUnavailable()
+		return
+	}
+	token := h.client.Publish(h.base+"/current_photo", 0, false, data)
+	if !token.WaitTimeout(2*time.Second) || token.Error() != nil {
+		h.photoUnavailable()
+		return
+	}
+	h.publish("photo_available", "online")
+}
+
+func (h *homeAssistant) photoUnavailable() {
+	h.mu.Lock()
+	delete(h.sent, "current_photo")
+	h.mu.Unlock()
+	h.publish("photo_available", "offline")
 }
 
 func (h *homeAssistant) publishMeasurements(ctx context.Context) {

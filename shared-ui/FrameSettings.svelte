@@ -6,7 +6,7 @@
     showDailyForecast?: boolean; showHourlyForecast?: boolean;
     brightnessMode: 'system' | 'manual' | 'ambient'; brightnessPercent: number;
     scheduleEnabled?: boolean; scheduleOff?: string; scheduleOn?: string; dimPercent?: number;
-    mqttEnabled?: boolean; mqttHost?: string; mqttPort?: number; mqttUsername?: string;
+    mqttEnabled?: boolean; mqttPhoto?: boolean; mqttHost?: string; mqttPort?: number; mqttUsername?: string;
     mqttPassword?: string; mqttPasswordSaved?: boolean;
   };
 </script>
@@ -39,6 +39,10 @@
     } finally {
       loading = false;
     }
+  }
+
+  function resetPhotoSharing() {
+    if (settings?.mqttPhoto) settings.mqttPhoto = false;
   }
 
   async function save(event: SubmitEvent) {
@@ -143,14 +147,18 @@
           <label class="checkbox"><input type="checkbox" bind:checked={settings.mqttEnabled} /> Home Assistant (MQTT)</label>
           {#if settings.mqttEnabled}
             <label>Broker address
-              <input type="text" bind:value={settings.mqttHost} required maxlength="253" placeholder="mqtt.example.net" />
+              <input type="text" bind:value={settings.mqttHost} oninput={resetPhotoSharing} required maxlength="253" placeholder="mqtt.example.net" />
             </label>
-            <label>Port <input type="number" min="1" max="65535" step="1" bind:value={settings.mqttPort} required /></label>
+            <label>Port <input type="number" min="1" max="65535" step="1" bind:value={settings.mqttPort} oninput={resetPhotoSharing} required /></label>
             <label>Username <input type="text" bind:value={settings.mqttUsername} maxlength="100" autocomplete="off" /></label>
             <label>Password
               <input type="password" bind:value={settings.mqttPassword} maxlength="200" autocomplete="new-password"
                 disabled={!settings.mqttUsername?.trim()} placeholder={settings.mqttPasswordSaved ? 'Saved' : ''} />
             </label>
+            {#if settings.mqttPhoto !== undefined}
+              <label class="checkbox"><input type="checkbox" bind:checked={settings.mqttPhoto} /> Share current photo</label>
+              <small class="folder">Anyone who can subscribe to the photo topic on this broker can see the JPEG preview.</small>
+            {/if}
             <small class="folder">Home Assistant finds the frame through MQTT discovery. It can read the light sensor and control the screen and slideshow.</small>
           {/if}
         {/if}

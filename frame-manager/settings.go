@@ -35,6 +35,7 @@ type frameSettings struct {
 	ScheduleOff        string `json:"scheduleOff"`
 	ScheduleOn         string `json:"scheduleOn"`
 	DimPercent         int    `json:"dimPercent"`
+	MQTTPhoto          bool   `json:"mqttPhoto"`
 	MQTTEnabled        bool   `json:"mqttEnabled"`
 	MQTTHost           string `json:"mqttHost"`
 	MQTTPort           int    `json:"mqttPort"`
@@ -75,8 +76,35 @@ func publicSettings(settings frameSettings) frameSettings {
 	return settings
 }
 
+// Only the manager publishes photos. Keep consent in its private, shell-writable
+// directory and scope it to the chosen broker, independent of the Android APK.
+func (s frameSettings) photoBroker() string {
+	return net.JoinHostPort(s.MQTTHost, fmt.Sprint(s.MQTTPort))
+}
+
+func (m *manager) sharesPhoto(s frameSettings) bool {
+	if m.thumbs == nil || !s.MQTTEnabled {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(m.thumbs.dir, "mqtt-photo"))
+	return err == nil && string(data) == s.photoBroker()
+}
+
+func (m *manager) setPhotoSharing(s frameSettings) error {
+	path := filepath.Join(m.thumbs.dir, "mqtt-photo")
+	if s.MQTTEnabled && s.MQTTPhoto {
+		return os.WriteFile(path, []byte(s.photoBroker()), 0600)
+	}
+	err := os.Remove(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}
+
 func (m *manager) readSettings(w http.ResponseWriter, _ *http.Request) {
 	if settings, ok := m.currentSettings(); ok {
+		settings.MQTTPhoto = m.sharesPhoto(settings)
 		sendJSON(w, publicSettings(settings))
 		return
 	}
@@ -95,6 +123,7 @@ func decodeSettings(body io.Reader, existing frameSettings) (frameSettings, bool
 		ScheduleOff        *string `json:"scheduleOff"`
 		ScheduleOn         *string `json:"scheduleOn"`
 		DimPercent         *int    `json:"dimPercent"`
+		MQTTPhoto          *bool   `json:"mqttPhoto"`
 		MQTTEnabled        *bool   `json:"mqttEnabled"`
 		MQTTHost           *string `json:"mqttHost"`
 		MQTTPort           *int    `json:"mqttPort"`
@@ -155,6 +184,11 @@ func decodeSettings(body io.Reader, existing frameSettings) (frameSettings, bool
 	if update.MQTTPort != nil {
 		settings.MQTTPort = *update.MQTTPort
 	}
+	if update.MQTTPhoto != nil {
+		settings.MQTTPhoto = *update.MQTTPhoto
+	} else if settings.MQTTHost == existing.MQTTHost && settings.MQTTPort == existing.MQTTPort {
+		settings.MQTTPhoto = existing.MQTTPhoto
+	}
 	if update.MQTTUsername != nil {
 		settings.MQTTUsername = strings.TrimSpace(*update.MQTTUsername)
 	}
@@ -192,6 +226,7 @@ func (m *manager) writeSettings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		current = defaultFrameSettings()
 	}
+	current.MQTTPhoto = m.sharesPhoto(current)
 	settings, valid := decodeSettings(http.MaxBytesReader(w, r.Body, 8<<10), current)
 	if !valid {
 		http.Error(w, "Invalid slideshow settings.", http.StatusBadRequest)
@@ -199,9 +234,16 @@ func (m *manager) writeSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
+	share := settings.MQTTPhoto && settings.MQTTEnabled
+	settings.MQTTPhoto = false
 	saved, err := m.saveSettings(ctx, settings)
 	if err != nil {
 		http.Error(w, err.message, err.status)
+		return
+	}
+	saved.MQTTPhoto = share
+	if m.thumbs != nil && m.setPhotoSharing(saved) != nil {
+		http.Error(w, "Slideshow saved, but photo sharing could not be updated.", http.StatusInternalServerError)
 		return
 	}
 	sendJSON(w, publicSettings(saved))

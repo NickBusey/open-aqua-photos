@@ -77,6 +77,27 @@ func TestBrokerSettingsKeepTheSavedPassword(t *testing.T) {
 	}
 }
 
+func TestPhotoSharingSettings(t *testing.T) {
+	existing := defaultFrameSettings()
+	existing.MQTTEnabled, existing.MQTTHost, existing.MQTTPhoto = true, "example.org", true
+	data, err := json.Marshal(publicSettings(existing))
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := strings.Replace(string(data), `"mqttPhoto":true,`, "", 1)
+	if got, ok := decodeSettings(strings.NewReader(legacy), existing); !ok || !got.MQTTPhoto {
+		t.Fatal("an older client should preserve sharing for the same broker")
+	}
+	changed := strings.Replace(legacy, "example.org", "example.net", 1)
+	if got, ok := decodeSettings(strings.NewReader(changed), existing); !ok || got.MQTTPhoto {
+		t.Fatal("an older client should not enable sharing on a new broker")
+	}
+	existing.MQTTPhoto = false
+	if got, ok := decodeSettings(strings.NewReader(string(data)), existing); !ok || !got.MQTTPhoto {
+		t.Fatal("could not enable sharing")
+	}
+}
+
 func TestPlaybackPreferencesAndControls(t *testing.T) {
 	state, err := parsePlaybackPreferences([]byte(`<map><boolean name="paused" value="true"/><string name="current">/storage/summer &amp; autumn.jpg</string></map>`))
 	if err != nil || !state.Paused || state.Current != "/storage/summer & autumn.jpg" {
