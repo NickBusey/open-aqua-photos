@@ -2,6 +2,8 @@
 
 A SvelteKit 3 and Wails 3 desktop app for checking and setting up Open Aqua Photos frames. The dashboard lists configured hosts at launch and updates each row as its status check finishes. Each frame is polled every five seconds, with one check at a time per host. **Open SSH** starts an interactive session in your external terminal.
 
+When a frame is asleep, click **Wake** beside **Screen off** in **Now playing**. This requires frame manager 0.1.13 or later. During scheduled sleep the display wakes dimmed for five minutes, just like a tap on the frame. The slideshow keeps its previous play or pause state.
+
 ## Run locally
 
 Install Go 1.26 or later, Node.js 22.17 or later, OpenSSH, and the [Wails platform prerequisites](https://v3.wails.io/getting-started/installation/). External terminal actions use Terminal on macOS or `x-terminal-emulator` on Linux.

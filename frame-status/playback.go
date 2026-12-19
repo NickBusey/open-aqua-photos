@@ -11,6 +11,7 @@ import (
 )
 
 type playbackView struct {
+	CanWake      bool   `json:"canWake,omitempty"`
 	Available    bool   `json:"available"`
 	Paused       bool   `json:"paused"`
 	Path         string `json:"path,omitempty"`
@@ -29,6 +30,11 @@ func (s *FrameService) Playback(ctx context.Context, host string) (playbackView,
 	if err != nil {
 		return playbackView{}, err
 	}
+	// Poll the working address first so the Wake button reflects screen changes
+	// without waiting for the unreachable address on every refresh.
+	if active, ok := s.playbackURLs.Load(host); ok && active == frame.APIFallbackURL && frame.APIFallbackURL != "" {
+		frame.APIURL, frame.APIFallbackURL = frame.APIFallbackURL, frame.APIURL
+	}
 	reply, err := fetchFrameMedia(ctx, frame, "playback", nil, "", 32<<10)
 	if reply.code == http.StatusNotFound {
 		return playbackView{}, nil
@@ -36,12 +42,12 @@ func (s *FrameService) Playback(ctx context.Context, host string) (playbackView,
 	if err != nil {
 		return playbackView{}, err
 	}
+	// Remember whichever address answered, even with the slideshow closed, so a
+	// fallback that stops working is not tried first on every later poll.
+	s.playbackURLs.Store(host, reply.url)
 	var view playbackView
 	if err := json.Unmarshal(reply.body, &view); err != nil {
 		return view, err
-	}
-	if view.Available {
-		s.playbackURLs.Store(host, reply.url)
 	}
 	return view, nil
 }
@@ -49,7 +55,7 @@ func (s *FrameService) Playback(ctx context.Context, host string) (playbackView,
 // ControlPlayback sends one action to the last reachable playback API.
 func (s *FrameService) ControlPlayback(ctx context.Context, host, action string) error {
 	switch action {
-	case "previous", "next", "pause", "play":
+	case "previous", "next", "pause", "play", "wake":
 	default:
 		return fmt.Errorf("invalid playback action")
 	}

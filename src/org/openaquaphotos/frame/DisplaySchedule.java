@@ -14,6 +14,18 @@ final class DisplaySchedule {
 
     private DisplaySchedule() {}
 
+    // Compare local days starting at the configured wake time. A delayed tick or a
+    // paused activity can skip the entire sleep interval, including the wake minute.
+    static boolean crossedWake(long since, long now, int onMinute) {
+        TimeZone zone = TimeZone.getDefault();
+        return wakeDay(now, zone, onMinute) > wakeDay(since, zone, onMinute);
+    }
+
+    private static long wakeDay(long time, TimeZone zone, int onMinute) {
+        // Use each instant's own UTC offset so the wake stays local across DST.
+        return Math.floorDiv(time + zone.getOffset(time) - onMinute * 60_000L, 86_400_000L);
+    }
+
     // The screen is off from offMinute until onMinute, which may cross midnight. While it is
     // on, it dims whenever the sun is down at the given coordinates.
     static int phase(long now, int offMinute, int onMinute, double latitude, double longitude) {

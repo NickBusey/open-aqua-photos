@@ -6,6 +6,7 @@
     showDailyForecast?: boolean; showHourlyForecast?: boolean;
     brightnessMode: 'system' | 'manual' | 'ambient'; brightnessPercent: number;
     scheduleEnabled?: boolean; scheduleOff?: string; scheduleOn?: string; dimPercent?: number;
+    dashboardUrl?: string; dashboardEntities?: string; dashboardToken?: string; dashboardTokenSaved?: boolean;
     mqttEnabled?: boolean; mqttPhoto?: boolean; mqttHost?: string; mqttPort?: number; mqttUsername?: string;
     mqttPassword?: string; mqttPasswordSaved?: boolean;
   };
@@ -24,6 +25,7 @@
   const brightness = { system: 'System default', manual: 'Manual', ambient: 'Ambient light' };
   let dialog: HTMLDialogElement;
   let settings = $state<Settings>();
+  let savedDashboardUrl = $state('');
   let loading = $state(false);
   let saving = $state(false);
   let error = $state('');
@@ -34,6 +36,7 @@
     settings = undefined;
     try {
       settings = await read();
+      savedDashboardUrl = settings.dashboardUrl ?? '';
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
     } finally {
@@ -52,9 +55,11 @@
     error = '';
     try {
       await write({
-        ...settings, folder: settings.folder.trim(), weatherLocation: settings.weatherLocation?.trim(),
+        ...settings, dashboardToken: settings.dashboardEntities?.trim() ? settings.dashboardToken?.trim() : undefined,
+        folder: settings.folder.trim(), weatherLocation: settings.weatherLocation?.trim(),
         mqttHost: settings.mqttHost?.trim(), mqttUsername: settings.mqttUsername?.trim()
       });
+      settings = undefined;
       dialog.close();
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
@@ -73,6 +78,7 @@
   aria-haspopup="dialog" onclick={open}>⚙︎</button>
 
 <dialog aria-labelledby="slideshow-title" bind:this={dialog}
+  onclose={() => { settings = undefined; }}
   oncancel={(event) => { if (saving) event.preventDefault(); }}>
   <div class="heading">
     <h2 id="slideshow-title">Slideshow settings</h2>
@@ -142,6 +148,26 @@
             <input type="text" bind:value={settings.weatherLocation} maxlength="100" placeholder="City or postal code" />
             <small>Weather and location data from <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Open-Meteo</a>.</small>
           </label>
+        {/if}
+        {#if settings.dashboardUrl !== undefined}
+          <label class="folder">Home Assistant dashboard
+            <input type="url" bind:value={settings.dashboardUrl} maxlength="1024" required={!!settings.dashboardEntities?.trim()} placeholder="https://home.example.com"
+              oninput={() => { if (settings) settings.dashboardToken = ''; }} />
+            <small>Swipe down on the frame. For stock frames, enter your server URL and configure tiles below. Clear all three fields to remove the dashboard.</small>
+          </label>
+          <label class="folder">Entity IDs
+            <input type="text" bind:value={settings.dashboardEntities} maxlength="1024" placeholder="light.desk, sensor.temperature"
+              oninput={(event) => { if (settings && !event.currentTarget.value.trim()) settings.dashboardToken = ''; }} />
+            <small>Up to 24 comma-separated IDs. For a web dashboard, enter its full URL above and leave this blank. Requires a compatible WebView.</small>
+          </label>
+          {#if settings.dashboardEntities?.trim()}
+            {@const saved = settings.dashboardTokenSaved && savedDashboardUrl === settings.dashboardUrl?.trim()}
+            <label class="folder">Long-lived access token
+              <input type="password" bind:value={settings.dashboardToken} maxlength="1024" autocomplete="new-password"
+                required={!saved} placeholder={saved ? 'Saved for this server' : 'Paste token'} />
+              <small>Use a dedicated non-admin account and a trusted connection. Anyone at the frame can control the selected lights and switches.</small>
+            </label>
+          {/if}
         {/if}
         {#if settings.mqttEnabled !== undefined}
           <label class="checkbox"><input type="checkbox" bind:checked={settings.mqttEnabled} /> Home Assistant (MQTT)</label>

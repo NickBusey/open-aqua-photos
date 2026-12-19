@@ -5,13 +5,10 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"errors"
-	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +37,7 @@ type playbackPreferences struct {
 }
 
 type playbackView struct {
+	CanWake   bool   `json:"canWake,omitempty"`
 	Available bool   `json:"available"`
 	Paused    bool   `json:"paused"`
 	Path      string `json:"path,omitempty"`
@@ -81,6 +79,15 @@ func parsePlaybackPreferences(data []byte) (playbackPreferences, error) {
 	}
 	for _, entry := range document.Strings {
 		switch entry.Name {
+		case "home_assistant_dashboard":
+			state.Settings.DashboardURL = entry.Value
+			continue
+		case "home_assistant_entities":
+			state.Settings.DashboardEntities = entry.Value
+			continue
+		case "home_assistant_token":
+			state.Settings.DashboardTokenSaved = entry.Value != ""
+			continue
 		case "weather_location":
 			if validDisplayText(entry.Value, 100) {
 				state.Settings.WeatherLocation = entry.Value
@@ -285,15 +292,18 @@ func (m *manager) playbackView(ctx context.Context, maxAge time.Duration) (playb
 		return playbackView{}, err
 	}
 	view := playbackView{frameRendering: state.frameRendering}
-	if state.Current == "" {
+	if state.Current == "" && !state.Asleep {
 		return view, nil
 	}
 	active, err := m.playback.playerForeground(ctx, maxAge)
 	if err != nil || !active {
 		return view, err
 	}
+	view.Asleep, view.Night, view.CanWake = state.Asleep, state.Night, state.Asleep
+	if state.Current == "" {
+		return view, nil
+	}
 	view.Available, view.Paused = true, state.Paused
-	view.Asleep, view.Night = state.Asleep, state.Night
 	if relative, err := filepath.Rel(m.root.Name(), state.Current); err == nil && validPhoto(relative) {
 		view.Path = relative
 	}
@@ -318,7 +328,7 @@ func (m *manager) controlPlayback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch body.Action {
-	case "previous", "next", "pause", "play":
+	case "previous", "next", "pause", "play", "wake":
 	default:
 		http.Error(w, "Invalid playback action", http.StatusBadRequest)
 		return
@@ -331,133 +341,26 @@ func (m *manager) controlPlayback(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
 	defer cancel()
 	state, err := m.playbackView(ctx, 0)
-	if err != nil || !state.Available {
+	if err != nil || (!state.Available && !(body.Action == "wake" && state.CanWake)) {
 		http.Error(w, "Open Aqua Photos on the frame to control the slideshow", http.StatusConflict)
 		return
 	}
-	if err := applyPlaybackAction(ctx, body.Action); err != nil {
-		log.Printf("playback %s: %v", body.Action, err)
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	if body.Action == "wake" {
+		// Wake through Aqua Photos so a stale click cannot hit a photo or change playback.
+		if state.CanWake {
+			if failure := playerBroadcast(ctx, controlAction, "screen", "on"); failure != nil {
+				http.Error(w, failure.message, failure.status)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	// Send commands to Aqua Photos rather than tapping the screen: a tap or swipe
+	// would reach whatever covers the photo, such as the Home Assistant dashboard or sleep cover.
+	if failure := playerBroadcast(ctx, controlAction, "playback", body.Action); failure != nil {
+		http.Error(w, failure.message, failure.status)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-type playerNode struct {
-	Package string       `xml:"package,attr"`
-	Label   string       `xml:"text,attr"`
-	Desc    string       `xml:"content-desc,attr"`
-	Bounds  string       `xml:"bounds,attr"`
-	Nodes   []playerNode `xml:"node"`
-}
-
-type playerBounds struct{ left, top, right, bottom int }
-
-func (node playerNode) find(label string) (playerBounds, bool) {
-	if node.Package == playerPackage && (node.Label == label || node.Desc == label) {
-		var b playerBounds
-		if _, err := fmt.Sscanf(node.Bounds, "[%d,%d][%d,%d]", &b.left, &b.top, &b.right, &b.bottom); err == nil && b.right > b.left && b.bottom > b.top {
-			return b, true
-		}
-	}
-	for _, child := range node.Nodes {
-		if bounds, ok := child.find(label); ok {
-			return bounds, true
-		}
-	}
-	return playerBounds{}, false
-}
-
-func readPlayerWindow(ctx context.Context) (playerNode, error) {
-	var hierarchy playerNode
-	dir, err := os.MkdirTemp("/data/local/tmp", "aqua-ui-")
-	if err != nil {
-		return hierarchy, err
-	}
-	defer os.RemoveAll(dir)
-	file := filepath.Join(dir, "window.xml")
-	command := exec.CommandContext(ctx, "/system/bin/sh", "/system/bin/uiautomator", "dump", "--compressed", file)
-	command.Dir = "/data/local/tmp"
-	command.Env = append(os.Environ(), "PATH=/system/bin:/system/xbin", "HOME=/data/local/tmp", "USER=shell")
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return hierarchy, fmt.Errorf("uiautomator: %w: %.300s", err, strings.TrimSpace(string(output)))
-	}
-	data, err := os.ReadFile(file)
-	if err == nil {
-		err = xml.Unmarshal(data, &hierarchy)
-	}
-	if err != nil {
-		return hierarchy, fmt.Errorf("read UI hierarchy: %w: %.300s", err, strings.TrimSpace(string(output)))
-	}
-	return hierarchy, err
-}
-
-func playerInput(ctx context.Context, gesture string, coordinates ...int) error {
-	args := []string{"/system/bin/input", gesture}
-	for _, position := range coordinates {
-		args = append(args, strconv.Itoa(position))
-	}
-	command := exec.CommandContext(ctx, "/system/bin/sh", args...)
-	command.Env = append(os.Environ(), "PATH=/system/bin:/system/xbin")
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("send slideshow input: %w: %.300s", err, strings.TrimSpace(string(output)))
-	}
-	return nil
-}
-
-func (b playerBounds) tap(ctx context.Context) error {
-	return playerInput(ctx, "tap", (b.left+b.right)/2, (b.top+b.bottom)/2)
-}
-
-func applyPlaybackAction(ctx context.Context, action string) error {
-	window, err := readPlayerWindow(ctx)
-	if err != nil {
-		log.Printf("read slideshow controls: %v", err)
-		return errors.New("could not read the slideshow controls")
-	}
-	photo, visible := window.find("Current photo")
-	if !visible {
-		return fmt.Errorf("the frame is not showing a photo")
-	}
-	if action == "previous" || action == "next" {
-		width, y := photo.right-photo.left, (photo.top+photo.bottom)/2
-		left, right := photo.left+width/4, photo.right-width/4
-		if action == "next" {
-			left, right = right, left
-		}
-		return playerInput(ctx, "swipe", left, y, right, y, 260)
-	}
-	play, canPlay := window.find("Play")
-	pause, canPause := window.find("Pause")
-	if !canPlay && !canPause {
-		if err := photo.tap(ctx); err != nil {
-			return fmt.Errorf("could not open the slideshow controls")
-		}
-		window, err = readPlayerWindow(ctx)
-		if err != nil {
-			log.Printf("read open slideshow controls: %v", err)
-			return errors.New("could not read the slideshow controls")
-		}
-		play, canPlay = window.find("Play")
-		pause, canPause = window.find("Pause")
-		if canPlay || canPause {
-			defer func() {
-				if foreground, _ := framePlayerForeground(ctx); foreground {
-					_ = photo.tap(ctx)
-				}
-			}()
-		}
-	}
-	if action == "play" && canPlay {
-		return play.tap(ctx)
-	}
-	if action == "pause" && canPause {
-		return pause.tap(ctx)
-	}
-	if canPlay || canPause {
-		return nil // Already in the requested state.
-	}
-	return fmt.Errorf("could not find the slideshow’s play or pause control")
 }

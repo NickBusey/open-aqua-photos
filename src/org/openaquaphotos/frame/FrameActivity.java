@@ -3,6 +3,7 @@ package org.openaquaphotos.frame;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.app.TimePickerDialog;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
@@ -26,7 +27,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.InputFilter;
+import android.text.InputType;
 import android.text.format.DateFormat;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
@@ -39,6 +42,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextClock;
 import android.widget.TextView;
@@ -88,6 +92,8 @@ public final class FrameActivity extends Activity {
     private List<File> newPhotos = Collections.emptyList();
     private Button newPhotosButton;
     private RecentPhotosPanel recentPanel;
+    private HomeAssistantPanel dashboard;
+    private FrameLayout root;
     private FileObserver albumObserver;
     private File watchedFolder;
     private MediaPlayer bell;
@@ -100,7 +106,7 @@ public final class FrameActivity extends Activity {
     private PhotoInfoOverlay photoInfo;
     private FrameWeather weather;
     private DisplayBrightness brightness;
-    private View sleepCover;
+    private Dialog sleepCover;
     private int displayPhase = -1;
     private long wakeUntil;
     private boolean swallowTouch;
@@ -122,10 +128,11 @@ public final class FrameActivity extends Activity {
     private boolean loading;
     private boolean sleeping;
     // Home Assistant can turn the screen off until it turns it back on or someone taps the frame.
-    private boolean screenOff;
+    private long screenOffSince;
     private float swipeStartX;
     private float swipeStartY;
     private boolean swiping;
+    private boolean pullingDown;
     private VelocityTracker swipeVelocity;
     private final BroadcastReceiver settingsReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -189,6 +196,8 @@ public final class FrameActivity extends Activity {
 
     @Override public void onPause() {
         active = false;
+        setSleeping(false);
+        closeDashboard();
         setControlsVisible(false);
         updateWeather();
         handler.removeCallbacks(scheduleTick);
@@ -227,42 +236,57 @@ public final class FrameActivity extends Activity {
             // A touch while the screen is off wakes it dimmed, and each touch keeps it awake.
             long now = System.currentTimeMillis();
             if (sleeping || now < wakeUntil) wakeUntil = now + WAKE_DURATION;
-            if (sleeping) screenOff = false;
+            if (sleeping) screenOffSince = 0;
             swallowTouch = sleeping;
             if (sleeping) applyBrightness();
         }
         boolean swallow = swallowTouch;
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) swallowTouch = false;
         if (swallow) return true;
+        if (dashboard != null) return super.dispatchTouchEvent(event);
         return swipe(event) || super.dispatchTouchEvent(event);
     }
 
-    // Horizontal drags anywhere over the photo, including over its overlays, move between photos.
+    // Lock the gesture to one direction before cancelling taps on the photo or its overlays.
     private boolean swipe(MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             swiping = false;
+            pullingDown = false;
             swipeStartX = event.getRawX();
             swipeStartY = event.getRawY();
             if (swipeVelocity != null) swipeVelocity.recycle();
-            swipeVelocity = displayed ? VelocityTracker.obtain() : null;
+            swipeVelocity = VelocityTracker.obtain();
         }
         if (swipeVelocity == null) return false;
         swipeVelocity.addMovement(event);
         float dx = event.getRawX() - swipeStartX;
-        if (action == MotionEvent.ACTION_MOVE && !swiping) {
-            float dy = event.getRawY() - swipeStartY;
+        float dy = event.getRawY() - swipeStartY;
+        if (action == MotionEvent.ACTION_MOVE && !swiping && !pullingDown) {
             int slop = ViewConfiguration.get(this).getScaledTouchSlop();
-            if (Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy) && displayed) {
-                // Taking over the gesture cancels the pending tap so the controls stay as they were.
+            if (dy > slop && dy > Math.abs(dx) * 1.25f) {
+                pullingDown = true;
+            } else if (displayed && Math.abs(dx) > slop && Math.abs(dx) > Math.abs(dy)) {
                 swiping = true;
                 swipeStartX = event.getRawX();
                 dx = 0;
+            }
+            if (swiping || pullingDown) {
+                // Cancel the pending tap before taking over the gesture.
                 MotionEvent cancel = MotionEvent.obtain(event);
                 cancel.setAction(MotionEvent.ACTION_CANCEL);
                 super.dispatchTouchEvent(cancel);
                 cancel.recycle();
             }
+        }
+        if (pullingDown) {
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                endSwipe();
+                if (action == MotionEvent.ACTION_UP && dy >= dp(72) && dy > Math.abs(dx) * 1.25f) {
+                    openDashboard();
+                }
+            }
+            return true;
         }
         if (!swiping) {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) endSwipe();
@@ -290,6 +314,7 @@ public final class FrameActivity extends Activity {
     }
 
     private void endSwipe() {
+        pullingDown = false;
         swiping = false;
         if (swipeVelocity != null) swipeVelocity.recycle();
         swipeVelocity = null;
@@ -312,14 +337,18 @@ public final class FrameActivity extends Activity {
     }
 
     private void enterFullScreen() {
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        enterFullScreen(getWindow().getDecorView());
+    }
+
+    private static void enterFullScreen(View decor) {
+        decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                 | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
     }
 
     private View buildScreen() {
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         root.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int width = right - left;
@@ -340,6 +369,7 @@ public final class FrameActivity extends Activity {
 
         empty = new LinearLayout(this);
         empty.setOrientation(LinearLayout.VERTICAL);
+        empty.setClickable(true);
         empty.setGravity(Gravity.CENTER);
         empty.setBackgroundColor(BACKGROUND);
         empty.setPadding(dp(32), dp(24), dp(32), dp(24));
@@ -354,7 +384,10 @@ public final class FrameActivity extends Activity {
         emptyButtons.addView(button("Choose folder", this::chooseFolder, true));
         emptyButtons.addView(button("Refresh", () -> scan(true), false));
         empty.addView(emptyButtons);
-        empty.addView(button("Wi-Fi", this::openWifi, false));
+        LinearLayout setup = new LinearLayout(this);
+        setup.addView(button("Wi-Fi", this::openWifi, false));
+        setup.addView(button("Settings", this::settings, false));
+        empty.addView(setup);
         root.addView(empty, new FrameLayout.LayoutParams(-1, -1));
         updateEmpty();
 
@@ -420,11 +453,6 @@ public final class FrameActivity extends Activity {
         root.addView(newPhotosButton, notification);
         newPhotosButton.setVisibility(View.GONE);
 
-        sleepCover = new View(this);
-        sleepCover.setBackgroundColor(Color.BLACK);
-        sleepCover.setContentDescription("Screen off. Tap to wake.");
-        root.addView(sleepCover, new FrameLayout.LayoutParams(-1, -1));
-        sleepCover.setVisibility(View.GONE);
         return root;
     }
 
@@ -828,16 +856,19 @@ public final class FrameActivity extends Activity {
         scheduleSlide();
     }
 
+    private boolean canPlay() {
+        return active && !loading && !paused && !sleeping && dashboard == null && recentPanel == null;
+    }
+
     private void resumeMotion() {
-        if (active && displayedMotion != null && !loading && !paused && !sleeping && recentPanel == null) {
+        if (canPlay() && displayedMotion != null) {
             motion.show(displayedMotion);
         }
     }
 
     private void scheduleSlide() {
         handler.removeCallbacks(advance);
-        if (active && displayed && !loading && !paused && !sleeping && recentPanel == null
-                && photos.size() > 1) {
+        if (canPlay() && displayed && photos.size() > 1) {
             handler.postDelayed(advance, 1000L * prefs.getInt("seconds", 15));
         }
     }
@@ -929,7 +960,9 @@ public final class FrameActivity extends Activity {
         int scheduleOn = settings.has("scheduleOn") ? DisplaySchedule.parse(settings.getString("scheduleOn"))
                 : prefs.getInt("schedule_on", DisplaySchedule.DEFAULT_ON);
         int dim = settings.optInt("dimPercent", prefs.getInt("dim_percent", DisplaySchedule.DEFAULT_DIM_PERCENT));
-        // The frame manager connects to Home Assistant. The slideshow only stores its broker settings.
+        DashboardConfig previous = new DashboardConfig(prefs);
+        DashboardConfig next = previous.updated(settings);
+        // MQTT runs in the frame manager independently of the dashboard.
         boolean mqtt = settings.optBoolean("mqttEnabled", prefs.getBoolean("mqtt_enabled", false));
         String mqttHost = settings.optString("mqttHost", prefs.getString("mqtt_host", "")).trim();
         int mqttPort = settings.optInt("mqttPort", prefs.getInt("mqtt_port", 1883));
@@ -970,8 +1003,11 @@ public final class FrameActivity extends Activity {
                 .putInt("schedule_on", scheduleOn).putInt("dim_percent", dim)
                 .putBoolean("mqtt_enabled", mqtt).putString("mqtt_host", mqttHost).putInt("mqtt_port", mqttPort)
                 .putString("mqtt_username", mqttUsername).putString("mqtt_password", mqttPassword);
+        next.save(edit);
         if (changeFolder) edit.remove("current");
         if (!edit.commit()) throw new IOException("Could not save slideshow preferences");
+        if (!previous.url.equals(next.url) || !previous.entities.equals(next.entities)
+                || !previous.token.equals(next.token)) closeDashboard();
         applyScale();
         updateClock();
         updateWeather();
@@ -1004,13 +1040,110 @@ public final class FrameActivity extends Activity {
         restartControlsTimeout();
         String[] items = {"Wi-Fi", "Photo folder", "Time per photo", "Slideshow order", "Transition",
                 "Fit or fill", "Info overlay", "Auto shrink info overlay", "Weather", "Separate clock",
-                "Screen brightness", "Display schedule", "Refresh photos"};
+                "Screen brightness", "Display schedule", "Home Assistant dashboard", "Refresh photos"};
         Runnable[] actions = {this::openWifi, this::chooseFolder, this::chooseDelay, this::chooseOrder,
                 this::chooseTransition, this::chooseScale, this::chooseInfo, this::chooseAutoShrinkInfo,
-                this::chooseWeather, this::chooseClock, this::chooseBrightness, this::chooseSchedule, () -> scan(false)};
+                this::chooseWeather, this::chooseClock, this::chooseBrightness, this::chooseSchedule,
+                this::configureDashboard, () -> scan(false)};
         new AlertDialog.Builder(this).setTitle("Slideshow settings")
                 .setItems(items, (dialog, which) -> actions[which].run())
                 .setNegativeButton("Done", null).show();
+    }
+
+    private EditText dashboardField(LinearLayout form, String title, String hint, String value, int type) {
+        TextView heading = label(title, 15, PAPER);
+        heading.setGravity(Gravity.START);
+        form.addView(heading);
+        EditText field = new EditText(this);
+        field.setSingleLine();
+        field.setInputType(InputType.TYPE_CLASS_TEXT | type);
+        field.setHint(hint);
+        field.setText(value);
+        form.addView(field);
+        return field;
+    }
+
+    private void configureDashboard() {
+        DashboardConfig saved = new DashboardConfig(prefs);
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(24), dp(12), dp(24), dp(8));
+        scroll.addView(form);
+        form.addView(label("For stock frames, set up tiles here or in the management app. "
+                + "Anyone using the frame can access these controls.", 15, MUTED));
+        EditText address = dashboardField(form, "Server URL", "https://home.example.com",
+                saved.url, InputType.TYPE_TEXT_VARIATION_URI);
+        EditText ids = dashboardField(form, "Entity IDs", "light.desk, sensor.temperature",
+                saved.entities, InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        EditText token = dashboardField(form, "Long-lived access token",
+                saved.token.isEmpty() ? "Paste token" : "Saved for this server", "", InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        form.addView(label("For a web dashboard, enter its full URL and leave both other fields blank. "
+                + "Requires a compatible WebView.", 14, MUTED));
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("Home Assistant dashboard")
+                .setView(scroll).setPositiveButton("Save and open", null)
+                .setNegativeButton("Cancel", null);
+        if (!saved.url.isEmpty()) {
+            builder.setNeutralButton("Clear", (d, w) -> prefs.edit().remove(DashboardConfig.URL_KEY)
+                    .remove(DashboardConfig.ENTITIES_KEY).remove(DashboardConfig.TOKEN_KEY).apply());
+        }
+        AlertDialog dialog = builder.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            try {
+                DashboardConfig config = new DashboardConfig(new DashboardConfig(prefs),
+                        address.getText().toString(), ids.getText().toString(), token.getText().toString());
+                if (config.url.isEmpty()) {
+                    throw new DashboardConfig.Invalid(DashboardConfig.URL_FIELD, "Enter a Home Assistant address.");
+                }
+                SharedPreferences.Editor edit = prefs.edit();
+                config.save(edit);
+                edit.apply();
+                dialog.dismiss();
+                openDashboard();
+            } catch (DashboardConfig.Invalid invalid) {
+                EditText field = invalid.field == DashboardConfig.TOKEN_FIELD ? token
+                        : invalid.field == DashboardConfig.ENTITIES_FIELD ? ids : address;
+                for (EditText other : new EditText[] {address, ids, token}) other.setError(null);
+                field.setError(invalid.getMessage());
+                field.requestFocus();
+            }
+        });
+    }
+
+    private void openDashboard() {
+        if (!active || sleeping || dashboard != null) return;
+        DashboardConfig config = new DashboardConfig(prefs);
+        if (DashboardUrl.parse(config.url) == null) {
+            configureDashboard();
+            return;
+        }
+        setControlsVisible(false);
+        handler.removeCallbacks(advance);
+        motion.stop();
+        LinearLayout toolbar = new LinearLayout(this);
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        toolbar.addView(button("‹ Photos", this::closeDashboard, true));
+        toolbar.addView(label("Home Assistant", 17, PAPER), new LinearLayout.LayoutParams(0, -2, 1));
+        toolbar.addView(button("Reload", () -> {
+            if (dashboard != null) dashboard.load();
+        }, false));
+        dashboard = new HomeAssistantPanel(this, config, toolbar);
+        root.addView(dashboard, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void closeDashboard() {
+        if (dashboard == null) return;
+        root.removeView(dashboard);
+        dashboard.close();
+        dashboard = null;
+        enterFullScreen();
+        resumeMotion();
+        scheduleSlide();
+    }
+
+    @Override public void onBackPressed() {
+        if (dashboard != null) closeDashboard();
+        else super.onBackPressed();
     }
 
     private void openWifi() {
@@ -1157,8 +1290,13 @@ public final class FrameActivity extends Activity {
                 latitude = prefs.getFloat("sun_latitude", Float.NaN);
                 longitude = prefs.getFloat("sun_longitude", Float.NaN);
             }
+            int onMinute = prefs.getInt("schedule_on", DisplaySchedule.DEFAULT_ON);
+            if (screenOffSince != 0 && DisplaySchedule.crossedWake(screenOffSince, now, onMinute)) {
+                screenOffSince = 0;
+                Log.i("AquaPhotos", "Scheduled wake cleared screen-off command");
+            }
             phase = DisplaySchedule.phase(now, prefs.getInt("schedule_off", DisplaySchedule.DEFAULT_OFF),
-                    prefs.getInt("schedule_on", DisplaySchedule.DEFAULT_ON), latitude, longitude);
+                    onMinute, latitude, longitude);
             if (phase == DisplaySchedule.OFF && now < wakeUntil) phase = DisplaySchedule.DIM;
             handler.postDelayed(scheduleTick, 60000L - now % 60000L);
         }
@@ -1168,7 +1306,7 @@ public final class FrameActivity extends Activity {
         if (prefs.getBoolean("night_mode", false) != night) {
             prefs.edit().putBoolean("night_mode", night).apply();
         }
-        if (screenOff) phase = DisplaySchedule.OFF;
+        if (screenOffSince != 0) phase = DisplaySchedule.OFF;
         if (!force && phase == displayPhase) return;
         displayPhase = phase;
         setSleeping(phase == DisplaySchedule.OFF);
@@ -1189,9 +1327,11 @@ public final class FrameActivity extends Activity {
 
     private void control(String screen, String playback) {
         if ("off".equals(screen) || "on".equals(screen)) {
-            screenOff = "off".equals(screen);
+            long now = System.currentTimeMillis();
+            screenOffSince = "off".equals(screen) ? now : 0;
+            Log.i("AquaPhotos", "Screen command: " + screen);
             // Turning the screen on during scheduled off hours wakes it as a tap would.
-            wakeUntil = screenOff ? 0 : System.currentTimeMillis() + WAKE_DURATION;
+            wakeUntil = screenOffSince != 0 ? 0 : now + WAKE_DURATION;
             applyBrightness();
         } else if (screen != null) {
             throw new IllegalArgumentException("Unknown screen command.");
@@ -1205,15 +1345,43 @@ public final class FrameActivity extends Activity {
         }
     }
 
+    // A view in the slideshow cannot cover an open dialog or receive its VNC taps.
+    // Put sleep in its own window and consume the entire wake gesture there.
+    private void showSleepCover() {
+        sleepCover = new Dialog(this, android.R.style.Theme_Material_NoActionBar_Fullscreen) {
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN && sleeping) {
+                    control("on", null);
+                }
+                return true;
+            }
+        };
+        sleepCover.setCancelable(false);
+        View black = new View(this);
+        black.setBackgroundColor(Color.BLACK);
+        black.setContentDescription("Screen off. Tap to wake.");
+        sleepCover.setContentView(black);
+        sleepCover.getWindow().setWindowAnimations(0);
+        sleepCover.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        WindowManager.LayoutParams params = sleepCover.getWindow().getAttributes();
+        params.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF;
+        sleepCover.getWindow().setAttributes(params);
+        enterFullScreen(sleepCover.getWindow().getDecorView());
+        sleepCover.show();
+    }
+
     private void setSleeping(boolean sleep) {
         if (sleeping == sleep) return;
         sleeping = sleep;
-        sleepCover.setVisibility(sleep ? View.VISIBLE : View.GONE);
         if (sleep) {
+            closeDashboard();
             setControlsVisible(false);
             motion.stop();
             handler.removeCallbacks(advance);
+            showSleepCover();
         } else {
+            sleepCover.dismiss();
+            sleepCover = null;
             updateClock();
             resumeMotion();
             scheduleSlide();

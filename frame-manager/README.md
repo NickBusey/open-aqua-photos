@@ -2,6 +2,8 @@
 
 Each Aqua Frame hosts a SvelteKit 3 management page and an HTTPS API. Use the browser on the same Wi-Fi network or over NetBird. Each frame has its own password and keeps the working copy of its album.
 
+When a frame is asleep, click **Wake** beside **Screen off** in **Now playing**. This requires frame manager 0.1.13 or later. During scheduled sleep the display wakes dimmed for five minutes, just like a tap on the frame. The slideshow keeps its previous play or pause state.
+
 ## Build and install
 
 Build with Node.js 22.17 or later and Go 1.26 or later. The frame needs the stock Android 7.1 engineering build, NetBird, and the key-authenticated SSH profile from [USB provisioning](../provisioning/README.md).
@@ -25,6 +27,10 @@ Use **Photo album** to browse, download, upload, rename, or move photos to Trash
 
 ## Home Assistant
 
+To display Home Assistant on the frame, use **Slideshow settings → Home Assistant dashboard**. Configure [native tiles or a web dashboard](../README.md#home-assistant-dashboard) and swipe down on the slideshow. This requires the updated Android app as well as the manager. The dashboard token is write-only in the settings API.
+
+### Control the frame through MQTT
+
 The manager can publish the frame to Home Assistant through an MQTT broker, such as Mosquitto. Open **Slideshow settings**, turn on **Home Assistant (MQTT)**, and enter the broker address, port, username, and password. Home Assistant’s MQTT integration then discovers the frame as a device. A blank password field keeps the saved password, and clearing the username also clears the password.
 
 | Entity | Purpose |
@@ -41,7 +47,7 @@ To show the slide on a dashboard, enable **Share current photo** under **Home As
 
 Sharing starts off. The manager sends JPEGs to `aqua/<device id>/current_photo` without MQTT retention. Anyone allowed to subscribe to that topic can view and save the images. Use a trusted network and broker. The manager refreshes the image on slide changes, after Home Assistant announces it is online, and every five minutes for late subscribers.
 
-When Home Assistant turns the screen off, the frame stays dark until Home Assistant turns it back on, someone taps the frame, or Aqua Photos restarts. Controls work while the slideshow is on screen. Topics use `aqua/<device id>/…`, and discovery uses `homeassistant/device/<device id>/config`.
+With Aqua Photos 0.2.25 or later, the next scheduled screen-on time clears a Home Assistant screen-off command, even before sunrise. With scheduling disabled, the frame stays dark until someone taps it, sends a wake command, or restarts Aqua Photos. Controls work while the slideshow is on screen. Topics use `aqua/<device id>/…`, and discovery uses `homeassistant/device/<device id>/config`.
 
 ## Fleet status API
 

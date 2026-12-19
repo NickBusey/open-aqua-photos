@@ -5,7 +5,6 @@
 - Shared family albums with likes and comments
 - Seasonal albums
 - Immich integration
-- Home Assistant dashboard display
 - Allow swiping between the slideshow and browser tabs, with optional auto-refresh (aka arbitrary live web dashboards)
 
 ## Voice commands with “Hey Aqua”

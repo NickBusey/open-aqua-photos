@@ -8,10 +8,13 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -43,6 +46,11 @@ type frameSettings struct {
 	// The broker password reaches clients only as MQTTPasswordSaved.
 	MQTTPassword      string `json:"mqttPassword,omitempty"`
 	MQTTPasswordSaved bool   `json:"mqttPasswordSaved,omitempty"`
+
+	DashboardURL        string `json:"dashboardUrl"`
+	DashboardEntities   string `json:"dashboardEntities"`
+	DashboardToken      string `json:"dashboardToken,omitempty"`
+	DashboardTokenSaved bool   `json:"dashboardTokenSaved"`
 }
 
 func defaultFrameSettings() frameSettings {
@@ -69,8 +77,9 @@ func (m *manager) currentSettings() (frameSettings, bool) {
 	return snapshot.Settings, ok
 }
 
-// publicSettings hides the broker password from API responses.
+// publicSettings hides credentials from API responses.
 func publicSettings(settings frameSettings) frameSettings {
+	settings.DashboardToken = ""
 	settings.MQTTPasswordSaved = settings.MQTTPassword != ""
 	settings.MQTTPassword = ""
 	return settings
@@ -111,9 +120,60 @@ func (m *manager) readSettings(w http.ResponseWriter, _ *http.Request) {
 	http.Error(w, "Slideshow settings are unavailable. Open Aqua Photos on the frame.", http.StatusServiceUnavailable)
 }
 
+var dashboardEntity = regexp.MustCompile(`^[a-z0-9_]+[.][a-z0-9_]+$`)
+var dashboardToken = regexp.MustCompile(`^[a-zA-Z0-9._~-]+$`)
+
+// Tokens are write-only. Only Android retains the secret and it never follows URL changes.
+func (s *frameSettings) validateDashboard(existing frameSettings) bool {
+	s.DashboardTokenSaved = false
+	s.DashboardToken = strings.TrimSpace(s.DashboardToken)
+	if s.DashboardURL != "" {
+		u, err := url.Parse(s.DashboardURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil ||
+			u.Hostname() == "" || !validBrokerHost(u.Hostname()) || strings.HasSuffix(u.Host, ":") ||
+			strings.ContainsAny(s.DashboardURL, " \\") || !validDisplayText(s.DashboardURL, 1024) {
+			return false
+		}
+		if port := u.Port(); port != "" {
+			n, err := strconv.ParseUint(port, 10, 16)
+			if err != nil || n == 0 {
+				return false
+			}
+		}
+		if s.DashboardEntities != "" && ((u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "") {
+			return false
+		}
+	}
+	if s.DashboardEntities == "" {
+		return s.DashboardToken == ""
+	}
+	if s.DashboardURL == "" || len(s.DashboardToken) > 1024 {
+		return false
+	}
+	var ids []string
+	for id := range strings.SplitSeq(s.DashboardEntities, ",") {
+		id = strings.TrimSpace(id)
+		if !dashboardEntity.MatchString(id) {
+			return false
+		}
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	s.DashboardEntities = strings.Join(ids, ",")
+	if len(ids) > 24 || len(s.DashboardEntities) > 1024 {
+		return false
+	}
+	s.DashboardTokenSaved = dashboardToken.MatchString(s.DashboardToken) ||
+		(s.DashboardToken == "" && existing.DashboardTokenSaved && s.DashboardURL == existing.DashboardURL)
+	return s.DashboardTokenSaved
+}
+
 func decodeSettings(body io.Reader, existing frameSettings) (frameSettings, bool) {
 	var update struct {
 		frameSettings
+		DashboardURL       *string `json:"dashboardUrl"`
+		DashboardEntities  *string `json:"dashboardEntities"`
 		ShowClock          *bool   `json:"showClock"`
 		ShowInfo           *bool   `json:"showInfo"`
 		WeatherLocation    *string `json:"weatherLocation"`
@@ -136,6 +196,23 @@ func decodeSettings(body io.Reader, existing frameSettings) (frameSettings, bool
 		return frameSettings{}, false
 	}
 	settings := update.frameSettings
+	settings.DashboardURL, settings.DashboardEntities = existing.DashboardURL, existing.DashboardEntities
+	if update.DashboardURL != nil {
+		settings.DashboardURL = strings.TrimSpace(*update.DashboardURL)
+	}
+	if update.DashboardEntities != nil {
+		settings.DashboardEntities = strings.TrimSpace(*update.DashboardEntities)
+	}
+	// Validate the dashboard only when this request changes it. Android may hold values
+	// it accepts that these rules would not, and those must not block unrelated settings.
+	if settings.DashboardURL != existing.DashboardURL || settings.DashboardEntities != existing.DashboardEntities ||
+		strings.TrimSpace(settings.DashboardToken) != "" {
+		if !settings.validateDashboard(existing) {
+			return frameSettings{}, false
+		}
+	} else {
+		settings.DashboardToken, settings.DashboardTokenSaved = "", existing.DashboardTokenSaved
+	}
 	settings.ShowClock = *update.ShowClock
 	settings.ShowInfo = existing.ShowInfo
 	settings.WeatherLocation = existing.WeatherLocation
@@ -261,6 +338,7 @@ func (m *manager) saveSettings(ctx context.Context, settings frameSettings) (fra
 	if err := playerBroadcast(ctx, settingsAction, "settings", string(payload)); err != nil {
 		return settings, err
 	}
+	settings.DashboardToken = ""
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -293,7 +371,10 @@ func playerBroadcast(ctx context.Context, action string, extras ...string) *play
 		return &playerError{http.StatusUnprocessableEntity, strings.TrimSuffix(data, "\"")}
 	}
 	if !strings.HasSuffix(result, "Broadcast completed: result=-1") {
-		return &playerError{http.StatusServiceUnavailable, "Open the current version of Aqua Photos on the frame to edit its settings."}
+		if action == settingsAction {
+			return &playerError{http.StatusServiceUnavailable, "Open the current version of Aqua Photos on the frame to edit its settings."}
+		}
+		return &playerError{http.StatusServiceUnavailable, "Open the current version of Aqua Photos on the frame to control the slideshow."}
 	}
 	return nil
 }

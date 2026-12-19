@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSettingsUpdateRequiresACompleteValidDocument(t *testing.T) {
@@ -98,23 +99,13 @@ func TestPhotoSharingSettings(t *testing.T) {
 	}
 }
 
-func TestPlaybackPreferencesAndControls(t *testing.T) {
+func TestPlaybackPreferences(t *testing.T) {
 	state, err := parsePlaybackPreferences([]byte(`<map><boolean name="paused" value="true"/><string name="current">/storage/summer &amp; autumn.jpg</string></map>`))
 	if err != nil || !state.Paused || state.Current != "/storage/summer & autumn.jpg" {
 		t.Fatalf("playback preferences = %+v, %v", state, err)
 	}
 	if state.Settings.BrightnessMode != "ambient" {
 		t.Fatalf("default brightness mode = %q, want ambient", state.Settings.BrightnessMode)
-	}
-	nodes := playerNode{Nodes: []playerNode{
-		{Package: "other.app", Label: "Pause", Bounds: "[0,0][50,50]"},
-		{Package: playerPackage, Label: "Play", Bounds: "[920,1240][1080,1330]"},
-	}}
-	if _, ok := nodes.find("Pause"); ok {
-		t.Fatal("matched another app’s pause button")
-	}
-	if b, ok := nodes.find("Play"); !ok || b.left != 920 || b.bottom != 1330 {
-		t.Fatalf("play bounds = %+v, matched %t", b, ok)
 	}
 }
 
@@ -197,5 +188,48 @@ func TestPlaybackRenderingSurvivesSnapshotAndAPI(t *testing.T) {
 	const expected = `{"available":false,"paused":false,"screenWidth":1536,"screenHeight":2048,"photoWidth":2400,"photoHeight":1600,"fill":true}`
 	if string(response) != expected {
 		t.Fatalf("playback response = %s", response)
+	}
+}
+
+func TestWakeAvailableOnlyForSleepingForegroundFrame(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	path := filepath.Join(dir, "playback.json")
+	player := &framePlayback{stateFile: path, checkedAt: time.Now()}
+	m := manager{root: root, playback: player}
+	for _, tc := range []struct{ active, asleep, photo, wantWake bool }{
+		{true, true, true, true}, {true, true, false, true}, {true, false, true, false}, {false, true, true, false},
+	} {
+		player.active = tc.active
+		state := playbackPreferences{Asleep: tc.asleep, Paused: true}
+		if tc.photo {
+			state.Current = filepath.Join(dir, "current.jpg")
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		view, err := m.playbackView(t.Context(), time.Minute)
+		if err != nil || view.CanWake != tc.wantWake || view.Available != (tc.active && tc.photo) {
+			t.Errorf("%+v: view = %+v, err = %v", tc, view, err)
+		}
+	}
+}
+
+func TestWakeActionRequiresPlaybackService(t *testing.T) {
+	for action, want := range map[string]int{"wake": http.StatusConflict, "invalid": http.StatusBadRequest} {
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/playback", strings.NewReader(`{"action":"`+action+`"}`))
+		response := httptest.NewRecorder()
+		(&manager{}).controlPlayback(response, request)
+		if response.Code != want {
+			t.Errorf("%s: got %d, want %d", action, response.Code, want)
+		}
 	}
 }

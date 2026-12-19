@@ -1,8 +1,8 @@
 <script lang="ts" module>
   import type { FrameRendering } from './GalleryThumbnail.svelte';
 
-  export type Playback = FrameRendering & { available: boolean; paused: boolean; path?: string; asleep?: boolean; night?: boolean };
-  export type Action = 'previous' | 'next' | 'pause' | 'play';
+  export type Playback = FrameRendering & { available: boolean; paused: boolean; path?: string; asleep?: boolean; canWake?: boolean; night?: boolean };
+  export type Action = 'previous' | 'next' | 'pause' | 'play' | 'wake';
 </script>
 
 <script lang="ts">
@@ -20,7 +20,7 @@
   let moving = $state(false);
   let error = $state('');
   let statusError = $state(false);
-  let screen = $derived(!playback?.available || statusError ? ''
+  let screen = $derived((!playback?.available && !playback?.canWake) || statusError ? ''
     : playback.night ? (playback.asleep ? 'Night mode · screen off' : 'Night mode · dimmed')
     : playback.asleep ? 'Screen off' : '');
   let reading = false;
@@ -45,12 +45,16 @@
   }
 
   async function send(action: Action) {
-    if (moving || !playback?.available || statusError) return;
+    if (moving || statusError || (action === 'wake' ? !playback?.canWake : !playback?.available)) return;
     moving = true;
     generation++;
     error = '';
     try {
       await control(action);
+      if (action === 'wake') {
+        // The manager reads the player preferences once per second.
+        await new Promise(resolve => setTimeout(resolve, 1100));
+      }
     } catch (cause) {
       if (!stopped) error = cause instanceof Error ? cause.message : String(cause);
     } finally {
@@ -86,7 +90,14 @@
   {/if}
   <div class="details">
     <strong>Now playing</strong>
-    {#if screen}<span class="screen" class:night={playback?.night}>{screen}</span>{/if}
+    {#if screen}
+      <div class="display">
+        <span class="screen" class:night={playback?.night}>{screen}</span>
+        {#if playback?.canWake}
+          <button type="button" class="wake" disabled={moving} onclick={() => send('wake')}>Wake</button>
+        {/if}
+      </div>
+    {/if}
     {#if !playback?.available || statusError}
       <small>{statusError || playback ? 'Slideshow unavailable' : 'Checking slideshow…'}</small>
     {/if}
@@ -107,6 +118,8 @@
   .details { display: grid; gap: 4px; }
   .details strong { font-size: 0.8rem; }
   .details small { font-size: 0.73rem; color: #475f62; }
+  .display { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  button.wake { background: #14595b; color: white; border-color: #14595b; }
   .screen { justify-self: start; font-size: 0.7rem; font-weight: 650; color: #475f62; background: #e1ebe9; border-radius: 999px; padding: 2px 8px; }
   .screen.night { color: #e8ecff; background: #2c3561; }
   .controls { display: flex; flex-wrap: wrap; gap: 4px; }
