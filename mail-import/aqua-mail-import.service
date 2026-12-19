@@ -1,0 +1,42 @@
+[Unit]
+Description=Open Aqua Photos mail import
+Documentation=https://github.com/NickBusey/open-aqua-photos/tree/main/mail-import
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=aqua-mail
+Group=aqua-mail
+ExecStart=/usr/local/bin/aqua-mail-import -config /etc/aqua-mail-import/config.json
+Restart=on-failure
+RestartSec=30
+# Exit status 2 means the configuration is invalid; restarting will not help.
+RestartPreventExitStatus=2
+StateDirectory=aqua-mail-import
+StateDirectoryMode=0700
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

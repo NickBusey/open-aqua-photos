@@ -1,0 +1,34 @@
+{
+  "imap": {
+    "address": "imap.gmail.com:993",
+    "username": "family-frames@gmail.com",
+    "passwordFile": "imap-password",
+    "mailbox": "INBOX",
+    "importedMailbox": "Aqua/Imported",
+    "rejectedMailbox": "Aqua/Rejected"
+  },
+  "trustedAuthServIds": ["mx.google.com"],
+  "albumFolder": "Email",
+  "stateFile": "/var/lib/aqua-mail-import/state.json",
+  "frames": [
+    {
+      "name": "Kitchen",
+      "host": "aqua-frame-one",
+      "apiUrl": "https://aqua-frame-one.example.net:8787",
+      "apiTokenFile": "frames/aqua-frame-one/manager-token",
+      "apiCaFile": "frames/aqua-frame-one/manager-ca.crt"
+    },
+    {
+      "name": "Grandparents",
+      "host": "aqua-frame-two",
+      "apiUrl": "https://aqua-frame-two.example.net:8787",
+      "apiTokenFile": "frames/aqua-frame-two/manager-token",
+      "apiCaFile": "frames/aqua-frame-two/manager-ca.crt"
+    }
+  ],
+  "senders": [
+    { "address": "jo@family.example", "name": "Grandma Jo", "frames": ["aqua-frame-one"] },
+    { "address": "sam@family.example", "name": "Sam", "frames": ["aqua-frame-one", "aqua-frame-two"] },
+    { "address": "@cousins.example", "frames": ["aqua-frame-two"] }
+  ]
+}

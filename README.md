@@ -14,6 +14,7 @@ A local photo slideshow for the Dragon Touch Modern 10 Aqua. It runs on Android 
 - Remote app updates
 - Weather widgets
 - Home Assistant integration
+- Email photos to frames, routed by sender
 
 ## Planned Features
 Check the [plan](PLAN.md)
@@ -21,6 +22,8 @@ Check the [plan](PLAN.md)
 ## Set up and check frames
 
 Use the [desktop dashboard](frame-status/README.md) to provision frames over USB, check uptime, and open an SSH terminal. Open a [frame’s management page](frame-manager/README.md) over Wi-Fi or NetBird to manage its album directly.
+
+To let family members email photos to their frames, run [Aqua Mail Import](mail-import/README.md) on an always-on Linux server. It sends each listed sender’s photos to the frames you choose for that sender.
 
 ## Use the slideshow
 
